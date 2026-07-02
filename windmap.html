@@ -1,0 +1,1219 @@
+<!DOCTYPE html>
+<!--
+  Data sources (all client-side, CORS-friendly):
+    - NWS api.weather.gov   -> KBDR, KDXR airport ASOS (live)            [no key]
+    - NOAA CO-OPS datagetter -> Bridgeport PORTS 8467150 wind (live)     [no key]
+    - Synoptic Mesonet API   -> dense PWS / mesonet layer (live)         [free token]
+    - Google Maps JS API     -> styled base map + visible coastline      [your key]
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>KiteCast — Fairfield County Wind Stations</title>
+<style>
+  :root {
+    /* ---- luxury palette ---------------------------------------------- */
+    --bg:          #0a1119;   /* deeper, warmer-black base            */
+    --panel:       rgba(14, 22, 33, 0.72);   /* translucent, not solid */
+    --panel-solid: #0e1621;
+    --panel-edge:  rgba(216, 184, 120, 0.18); /* faint gold hairline   */
+    --hairline:    rgba(226, 232, 240, 0.08);
+
+    --ink:      #eef2f6;   /* warm off-white, not pure white         */
+    --ink-2:    #c3ccd6;   /* secondary text                         */
+    --ink-dim:  #7c8794;   /* labels / captions                      */
+
+    --accent:      #d8b878;   /* champagne gold — the single accent  */
+    --accent-soft: rgba(216, 184, 120, 0.14);
+    --accent-ink:  #1a1408;   /* text on gold                        */
+
+    --shadow: 0 12px 40px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0,0,0,0.3);
+    --radius: 14px;
+
+    /* type scale ------------------------------------------------------- */
+    --f-ui:  "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --track-caps: 0.14em;   /* wide tracking for small caps labels    */
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: var(--f-ui);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    background: var(--bg);
+    color: var(--ink);
+    overflow: hidden;
+    font-variant-numeric: tabular-nums;   /* aligned numerics everywhere */
+  }
+  #map { position: absolute; inset: 0; background: var(--bg); }
+
+  /* shared floating-panel treatment ----------------------------------- */
+  .panel, #knots-legend, #tier-legend, #brand, #gear-btn {
+    background: var(--panel);
+    border: 1px solid var(--panel-edge);
+    backdrop-filter: blur(18px) saturate(1.1);
+    -webkit-backdrop-filter: blur(18px) saturate(1.1);
+    box-shadow: var(--shadow);
+  }
+
+  /* ---- top knots legend --------------------------------------------- */
+  #knots-legend {
+    position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+    z-index: 5; border-radius: var(--radius);
+    padding: 10px 16px 12px; max-width: 92vw;
+  }
+  #knots-legend .title {
+    font-size: 12px; letter-spacing: var(--track-caps); text-transform: uppercase;
+    color: var(--ink-dim); font-weight: 600; margin-bottom: 8px; text-align: center;
+  }
+  #knots-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.04); }
+  #knots-bar > div { flex: 1; }
+  #knots-ticks { display: flex; gap: 8px; margin-top: 6px; }
+  #knots-ticks > div { flex: 1; text-align: center; font-size: 10px;
+    color: var(--ink-dim); font-weight: 500; }
+  #knots-ticks > div:first-child { text-align: left; }
+  #knots-ticks > div:last-child { text-align: right; }
+
+  /* ---- station-tier legend ------------------------------------------ */
+  #tier-legend {
+    position: absolute; top: 14px; left: 14px; z-index: 5;
+    border-radius: var(--radius); padding: 14px 16px;
+    font-size: 10px; min-width: 194px;
+  }
+  #tier-legend h4 {
+    margin: 0 0 10px; font-size: 10px; letter-spacing: var(--track-caps);
+    text-transform: uppercase; color: var(--ink-dim); font-weight: 600;
+  }
+  #tier-legend label {
+    display: flex; align-items: center; gap: 10px; padding: 5px 0;
+    cursor: pointer; color: var(--ink-2); transition: color .15s ease;
+  }
+  #tier-legend label:hover { color: var(--ink); }
+  #tier-legend .swatch { width: 22px; text-align: center; flex: 0 0 22px;
+    color: var(--ink-dim); }
+  #tier-legend .count { margin-left: auto; color: var(--ink-dim);
+    font-variant-numeric: tabular-nums; font-weight: 600; }
+  #tier-legend input { accent-color: var(--accent); }
+
+  /* ---- status / branding -------------------------------------------- */
+  #brand {
+    position: absolute; bottom: 16px; left: 14px; z-index: 5;
+    border-radius: var(--radius); padding: 11px 16px; font-size: 12px;
+    color: var(--ink-2);
+  }
+  #brand b {
+    color: var(--accent); letter-spacing: 0.16em; font-weight: 600;
+    font-size: 12.5px;
+  }
+  #status { color: var(--ink-dim); font-size: 10.5px; margin-top: 4px;
+    letter-spacing: 0.02em; }
+
+  /* ---- key-missing banner ------------------------------------------- */
+  #banner {
+    position: absolute; inset: 0; z-index: 20; display: none;
+    align-items: center; justify-content: center; padding: 24px;
+    background: radial-gradient(circle at 50% 28%, #12202f, var(--bg));
+  }
+  #banner .card {
+    max-width: 560px; background: var(--panel-solid);
+    border: 1px solid var(--panel-edge); border-radius: 18px;
+    padding: 30px 32px; box-shadow: var(--shadow);
+  }
+  #banner h2 { margin: 0 0 12px; font-weight: 600; letter-spacing: -0.01em; }
+  #banner code { background: #0a1119; padding: 2px 7px; border-radius: 6px;
+    color: var(--accent); font-size: 12.5px; }
+  #banner p { line-height: 1.6; color: var(--ink-2); }
+  #banner a { color: var(--accent); }
+
+  /* ---- InfoWindow (light card on the map) --------------------------- */
+  .iw { color: #10202e; font-size: 13px; min-width: 190px;
+        font-family: var(--f-ui); font-variant-numeric: tabular-nums; }
+  .iw h3 { margin: 0 0 3px; font-size: 15px; font-weight: 600;
+           letter-spacing: -0.01em; color: #0d1a26; }
+  .iw .net { color: #8593a0; font-size: 10px; text-transform: uppercase;
+             letter-spacing: var(--track-caps); font-weight: 600; }
+  .iw .big { font-size: 26px; font-weight: 700; margin: 8px 0 3px;
+             letter-spacing: -0.02em; }
+  .iw .row { font-size: 12px; color: #43535f; line-height: 1.5; }
+  .iw a { color: #a8842f; font-size: 11px; font-weight: 500;
+          text-decoration: none; }
+  .iw a:hover { text-decoration: underline; }
+  .gm-style-iw-ch { padding-top: 0 !important; }
+  .gm-style-iw-c  { padding-top: 14px !important; border-radius: 12px !important; }
+
+  /* ---- gear recommendation ------------------------------------------ */
+  .iw .gear { margin-top: 10px; padding-top: 10px; border-top: 1px solid #e4e9ee; }
+  .iw .gear-h, .iw .gear-h2 {
+    font-size: 9px; text-transform: uppercase; letter-spacing: var(--track-caps);
+    color: #8593a0; font-weight: 600; margin: 3px 0;
+  }
+  .iw .gear-h2 { margin-top: 9px; color: #a8842f; }
+  .iw .gear .row b { color: #10202e; font-weight: 600; }
+
+  /* ---- 24h sparkline ------------------------------------------------ */
+  .iw .spark { margin-top: 10px; padding-top: 10px; border-top: 1px solid #e4e9ee; }
+  .iw .spark .spark-h { font-size: 9px; text-transform: uppercase;
+    letter-spacing: var(--track-caps); color: #8593a0; font-weight: 600; margin: 2px 0 6px; }
+  .iw .spark svg { display: block; width: 100%; height: auto; }
+  .iw .spark .spark-note { font-size: 11px; color: #8593a0; }
+
+  /* ---- 7-day forecast ----------------------------------------------- */
+  .iw .fc { margin-top: 10px; padding-top: 10px; border-top: 1px solid #e4e9ee; }
+  .iw .fc-bar { display: flex; align-items: center; gap: 8px; }
+  .iw .fc-bar button {
+    font: inherit; font-size: 11px; font-weight: 600; cursor: pointer;
+    color: #6b5418; letter-spacing: 0.02em;
+    background: #f7f1e4; border: 1px solid #e6dcc4; border-radius: 8px; padding: 5px 11px;
+    transition: border-color .15s ease, background .15s ease;
+  }
+  .iw .fc-bar button:hover { border-color: var(--accent); background: #f2e9d5; }
+  .iw .fc-bar select { font: inherit; font-size: 11px; padding: 4px 6px; border-radius: 8px;
+    border: 1px solid #dbe1e8; color: #10202e; background: #fff; margin-left: auto; }
+  .iw .fc-h { font-size: 9px; text-transform: uppercase; letter-spacing: var(--track-caps);
+    color: #8593a0; font-weight: 600; margin: 10px 0 5px; }
+  .iw .fc-body { margin-top: 6px; }
+  .iw .fc-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px;
+    padding: 5px 0; border-bottom: 1px solid #eef2f6; }
+  .iw .fc-day { flex: 0 0 34px; color: #8593a0; font-weight: 600; }
+  .iw .fc-spd { flex: 0 0 50px; font-weight: 700; font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em; }
+  .iw .fc-g { flex: 0 0 40px; color: #8593a0; font-size: 11px; }
+  .iw .fc-dir { margin-left: auto; color: #43535f; font-size: 11px; }
+  .iw .fc-note { font-size: 11px; color: #8593a0; }
+
+  /* ---- "My gear" button + modal ------------------------------------- */
+  #gear-btn {
+    position: absolute; top: 14px; right: 14px; z-index: 6;
+    color: var(--ink); border-radius: var(--radius);
+    padding: 10px 15px; font-size: 12px; font-weight: 500; cursor: pointer;
+    letter-spacing: 0.02em; transition: color .15s ease, border-color .15s ease;
+  }
+  #gear-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+  #gear-modal {
+    position: absolute; inset: 0; z-index: 25; display: none;
+    align-items: center; justify-content: center; padding: 24px;
+    background: rgba(6, 10, 16, 0.55); backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+  #gear-modal .card {
+    width: 380px; max-width: 92vw; background: var(--panel-solid);
+    border: 1px solid var(--panel-edge); border-radius: 18px;
+    padding: 26px 28px; box-shadow: var(--shadow);
+  }
+  #gear-modal h2 { margin: 0 0 18px; font-size: 19px; font-weight: 600;
+    letter-spacing: -0.01em; }
+  #gear-modal label { display: block; font-size: 10px; text-transform: uppercase;
+    letter-spacing: var(--track-caps); color: var(--ink-dim); font-weight: 600;
+    margin-bottom: 14px; }
+  #gear-modal label.chk { display: flex; align-items: center; gap: 8px;
+    color: var(--ink); text-transform: none; letter-spacing: 0; font-size: 13px; }
+  #gear-modal input[type=text], #gear-modal input[type=number], #gear-modal select {
+    width: 100%; margin-top: 6px; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid var(--hairline); background: #0a1119; color: var(--ink);
+    font-size: 14px; font-family: var(--f-ui); text-transform: none; letter-spacing: 0;
+    transition: border-color .15s ease;
+  }
+  #gear-modal input:focus, #gear-modal select:focus {
+    outline: none; border-color: var(--accent);
+  }
+  #gear-modal label.chk input { width: auto; margin: 0; accent-color: var(--accent); }
+  #gear-modal .two { display: flex; gap: 14px; }
+  #gear-modal .two label { flex: 1; }
+  #gear-modal .actions { display: flex; gap: 10px; margin-top: 10px; }
+  #gear-modal .actions button {
+    flex: 1; padding: 12px; border-radius: 11px; cursor: pointer;
+    font-size: 14px; font-weight: 600; letter-spacing: 0.01em;
+    font-family: var(--f-ui); border: 1px solid var(--panel-edge);
+    transition: filter .15s ease, border-color .15s ease;
+  }
+  #g-save { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  #g-save:hover { filter: brightness(1.06); }
+  #g-cancel { background: transparent; color: var(--ink-2); }
+  #g-cancel:hover { color: var(--ink); border-color: var(--ink-dim); }
+</style>
+
+</head>
+<body>
+  <div id="map"></div>
+
+  <div id="knots-legend">
+    <div class="title">Wind speed (knots)</div>
+    <div id="knots-bar"></div>
+    <div id="knots-ticks"></div>
+  </div>
+
+  <div id="tier-legend">
+    <h4>Stations</h4>
+    <label><input type="checkbox" id="t-official" checked>
+      <span class="swatch">◆</span> Official (NWS/NOAA) <span class="count" id="c-official">0</span></label>
+    <label><input type="checkbox" id="t-cove" checked>
+      <span class="swatch">➤</span> Cove wind vectors <span class="count" id="c-cove">0</span></label>
+    <label><input type="checkbox" id="t-pws" checked>
+      <span class="swatch">➤</span> PWS / mesonet <span class="count" id="c-pws">0</span></label>
+    <label><input type="checkbox" id="t-offline" checked>
+      <span class="swatch">○</span> Buoys (seasonal) <span class="count" id="c-offline">0</span></label>
+  </div>
+
+  <div id="brand">
+    <b>KITECAST</b> · Fairfield County, CT
+    <div id="status">Loading…</div>
+  </div>
+
+  <button id="gear-btn" title="Set your quiver, skill, height & weight">⛵ My gear</button>
+
+  <div id="gear-modal">
+    <div class="card">
+      <h2>Your kite profile</h2>
+      <label>Skill level
+        <select id="g-skill">
+          <option value="beginner">Beginner</option>
+          <option value="intermediate">Intermediate</option>
+          <option value="advanced">Advanced</option>
+        </select></label>
+      <label>Weight (lb)<input id="g-weight" type="number" min="60" max="350" step="1"></label>
+      <label>Kites you own (m², comma-separated)
+        <input id="g-kites" type="text" placeholder="7, 9, 12"></label>
+      <label>Twin-tips you own (cm, comma-separated)
+        <input id="g-twintips" type="text" placeholder="138, 132"></label>
+      <div class="actions">
+        <button id="g-save">Save</button>
+        <button id="g-cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="banner">
+    <div class="card">
+      <h2>Google Maps key needed</h2>
+      <p>This map renders on the Google Maps JavaScript API. Add your key one of two ways:</p>
+      <p>1. Open with a URL param:<br>
+         <code>windmap.html?key=YOUR_GOOGLE_KEY</code></p>
+      <p>2. Or edit the <code>GOOGLE_MAPS_API_KEY</code> value near the top of the
+         <code>&lt;script&gt;</code> block in this file.</p>
+      <p>Optional, for the dense PWS layer, also add a free
+         <a href="https://synopticdata.com/" target="_blank" rel="noopener">Synoptic Data</a>
+         token as <code>&amp;synoptic=YOUR_TOKEN</code>.</p>
+    </div>
+  </div>
+
+<!-- Local, git-ignored secrets (create config.local.js from config.local.example.js).
+     Absent after a fresh clone — the page then falls back to ?key=/?synoptic= URL params. -->
+<script src="config.local.js"></script>
+<script>
+/* ===================================================================== *
+ *  CONFIG — keys come from config.local.js or ?key=...&synoptic=... in the URL.
+ * ===================================================================== */
+const params = new URLSearchParams(location.search);
+const GOOGLE_MAPS_API_KEY = params.get("key")      || window.KITECAST_GMAPS_KEY || "YOUR_GOOGLE_MAPS_API_KEY";
+const SYNOPTIC_TOKEN      = params.get("synoptic") || window.KITECAST_SYNOPTIC  || "";   // Synoptic token (PWS layer)
+/* Optional history backend (server/). "" = same origin (page served by the backend);
+   pass ?history=http://localhost:8000 when opening windmap.html straight from disk.
+   If unreachable, popups just omit the 24h sparkline — no other effect. */
+const HISTORY_API         = params.get("history")  || "";
+
+/* Fairfield County, CT framing (decimal degrees). */
+const COUNTY_CENTER = { lat: 41.18, lng: -73.40 };
+const COUNTY_BBOX   = { minLat: 40.98, maxLat: 41.55, minLng: -73.73, maxLng: -73.03 };
+const REFRESH_MS    = 5 * 60 * 1000;
+
+/* ===================================================================== *
+ *  VERIFIED OFFICIAL STATIONS — exact coordinates, with sources.
+ *  These always render even if a live fetch fails.
+ *    KBDR/KDXR coords: AirNav airport records.
+ *    8467150 coords:   tidesandcurrents.noaa.gov station home.
+ *    44040/44039/44022 coords: ndbc.noaa.gov station pages (buoys currently
+ *      seasonal/offline; shown at exact location with no live value).
+ *  Excluded on purpose:
+ *    8468448 South Norwalk — tide-only, no wind sensors.
+ *    KOXC Oxford          — New Haven County, not Fairfield.
+ * ===================================================================== */
+const OFFICIAL_STATIONS = [
+  { id: "KBDR",    name: "Sikorsky Memorial Airport (Stratford/Bridgeport)",
+    lat: 41.1635, lng: -73.1262, kind: "official", src: "nws",
+    link: "https://www.airnav.com/airport/KBDR" },
+  { id: "KDXR",    name: "Danbury Municipal Airport",
+    lat: 41.3715, lng: -73.4822, kind: "official", src: "nws",
+    link: "https://www.airnav.com/airport/KDXR" },
+  { id: "8467150", name: "Bridgeport, CT — NOAA PORTS",
+    lat: 41.1740, lng: -73.1810, kind: "official", src: "coops",
+    link: "https://tidesandcurrents.noaa.gov/stationhome.html?id=8467150" },
+  { id: "44040",   name: "Western Long Island Sound (NDBC)",
+    lat: 40.9560, lng: -73.5800, kind: "offline", src: "ndbc",
+    link: "https://www.ndbc.noaa.gov/station_page.php?station=44040" },
+  { id: "44039",   name: "Central Long Island Sound (NDBC)",
+    lat: 41.1380, lng: -72.6550, kind: "offline", src: "ndbc",
+    link: "https://www.ndbc.noaa.gov/station_page.php?station=44039" },
+  { id: "44022",   name: "Execution Rocks (NDBC, W. Long Island Sound)",
+    lat: 40.8830, lng: -73.7280, kind: "offline", src: "ndbc",
+    link: "https://www.ndbc.noaa.gov/station_page.php?station=44022" },
+];
+
+/* ===================================================================== *
+ *  Knots -> color ramp (shared by markers and the top legend).
+ * ===================================================================== */
+const RAMP = [
+  { kn: 0,  c: "#3a7bd5" }, { kn: 5,  c: "#2ec7b8" }, { kn: 10, c: "#37c871" },
+  { kn: 15, c: "#9ad24a" }, { kn: 20, c: "#e9d531" }, { kn: 25, c: "#f4b52f" },
+  { kn: 30, c: "#f08a2e" }, { kn: 35, c: "#e85d2e" }, { kn: 40, c: "#e0392f" },
+  { kn: 45, c: "#c52a6b" }, { kn: 50, c: "#9b2fb0" },
+];
+function colorForKnots(kn) {
+  if (kn == null || isNaN(kn)) return "#7c8b99";
+  let best = RAMP[0];
+  for (const r of RAMP) { if (kn >= r.kn) best = r; }
+  return best.c;
+}
+
+/* ===================================================================== *
+ *  Boot: validate key, then load the Google Maps script dynamically.
+ * ===================================================================== */
+function setStatus(msg) { document.getElementById("status").textContent = msg; }
+
+function boot() {
+  buildKnotsLegend();
+  if (!GOOGLE_MAPS_API_KEY || GOOGLE_MAPS_API_KEY === "YOUR_GOOGLE_MAPS_API_KEY") {
+    document.getElementById("banner").style.display = "flex";
+    return;
+  }
+  const s = document.createElement("script");
+  s.src = "https://maps.googleapis.com/maps/api/js?key=" +
+          encodeURIComponent(GOOGLE_MAPS_API_KEY) + "&callback=initMap&v=quarterly";
+  s.async = true;
+  s.onerror = () => { document.getElementById("banner").style.display = "flex"; };
+  document.head.appendChild(s);
+}
+
+function buildKnotsLegend() {
+  const bar = document.getElementById("knots-bar");
+  const ticks = document.getElementById("knots-ticks");
+  RAMP.forEach((r, i) => {
+    const d = document.createElement("div"); d.style.background = r.c; bar.appendChild(d);
+    if (i % 1 === 0) { const t = document.createElement("div"); t.textContent = r.kn; ticks.appendChild(t); }
+  });
+}
+
+/* ===================================================================== *
+ *  Map style — dark, high land/water contrast so the coastline is crisp.
+ * ===================================================================== */
+const MAP_STYLE = [
+  { elementType: "geometry", stylers: [{ color: "#141f29" }] },      // was #16242f
+  { elementType: "geometry", stylers: [{ color: "#16242f" }] },
+  { elementType: "labels.text.fill", stylers: [{ color: "#9fb3c4" }] },
+  { elementType: "labels.text.stroke", stylers: [{ color: "#0b1622" }] },
+  { featureType: "administrative", elementType: "geometry", stylers: [{ color: "#2a3b48" }] },
+  /* hide the CT/NY state line so it doesn't lie across the water off Port Chester */
+  { featureType: "administrative.province", elementType: "geometry.stroke", stylers: [{ visibility: "off" }] },
+  { featureType: "administrative.locality", elementType: "labels.text.fill", stylers: [{ color: "#cdddee" }] },
+  { featureType: "poi", stylers: [{ visibility: "off" }] },
+  { featureType: "road", elementType: "geometry", stylers: [{ color: "#1d2c38" }] },
+  { featureType: "road", elementType: "labels", stylers: [{ visibility: "off" }] },
+  { featureType: "transit", stylers: [{ visibility: "off" }] },
+  { featureType: "landscape.natural", elementType: "geometry", stylers: [{ color: "#13212c" }] },
+  /* strong, saturated water so land/water edge (the coastline) reads clearly */
+  { featureType: "water", elementType: "labels.text.fill", stylers: [{ color: "#8fc4e6" }] },
+  { featureType: "water", elementType: "geometry", stylers: [{ color: "#0c3f61" }] }, // slightly deeper, less saturated
+  
+];
+
+let map, infoWindow;
+const markers = new Map();   // id -> { marker, kind }
+
+function initMap() {
+  document.getElementById("banner").style.display = "none";
+  map = new google.maps.Map(document.getElementById("map"), {
+    center: COUNTY_CENTER,
+    zoom: 10,
+    styles: MAP_STYLE,
+    disableDefaultUI: true,
+    zoomControl: true,
+    gestureHandling: "greedy",
+    backgroundColor: "#0b1622",
+  });
+  infoWindow = new google.maps.InfoWindow();
+
+  drawCountyOutline();      // best-effort framing overlay
+  renderBeaches();          // light-tan sand polygons (OSM natural=beach)
+  renderOfficialStations(); // exact pins immediately
+  wireTierToggles();
+  refreshAll();             // live values
+  setInterval(refreshAll, REFRESH_MS);
+  renderCoveVectors();      // stationary wind vector in each named cove
+  setupGearModal();         // "My gear" profile page
+}
+
+/* ---- Fairfield County outline (best-effort; frames the coast) ---- */
+function drawCountyOutline() {
+  const url = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/" +
+    "MapServer/13/query?where=GEOID%3D%2709001%27&outFields=GEOID&returnGeometry=true&f=geojson";
+  fetch(url)
+    .then(r => r.ok ? r.json() : Promise.reject(r.status))
+    .then(gj => {
+      map.data.addGeoJson(gj);
+      map.data.setStyle({
+        fillOpacity: 0, strokeColor: "#5fd0ff", strokeWeight: 1.6, strokeOpacity: 0.85, clickable: false,
+      });
+    })
+    .catch(() => { /* styling alone keeps the coastline visible */ });
+}
+
+/* ===================================================================== *
+ *  Markers
+ * ===================================================================== */
+function officialSymbol(color) {
+  return { path: google.maps.SymbolPath.CIRCLE, scale: 9, fillColor: color, fillOpacity: 1,
+           strokeColor: "#ffffff", strokeWeight: 2 };
+}
+function offlineSymbol() {
+  return { path: google.maps.SymbolPath.CIRCLE, scale: 7, fillColor: "#2a3b48", fillOpacity: 0.9,
+           strokeColor: "#7c8b99", strokeWeight: 1.5 };
+}
+/* downwind-flying arrow used for both cove vectors and PWS stations */
+function coveArrowSymbol(color, dirFrom) {
+  return {
+    path: "M 0,-11 L 6,6 L 0,2 L -6,6 Z",
+    scale: 1.5, fillColor: color, fillOpacity: 1, strokeWeight: 0,
+    rotation: ((dirFrom == null ? 0 : dirFrom) + 180) % 360,
+  };
+}
+function labelFor(kn) {
+  return { text: (kn == null || isNaN(kn)) ? "–" : String(Math.round(kn)),
+           color: "#ffffff", fontSize: "11px", fontWeight: "700" };
+}
+
+function makeMarker(st) {
+  const m = new google.maps.Marker({
+    position: { lat: st.lat, lng: st.lng },
+    map,
+    title: st.id + " — " + st.name,
+    zIndex: st.kind === "official" ? 30 : (st.kind === "offline" ? 10 : 20),
+  });
+  m.addListener("click", () => openInfo(st, m));
+  markers.set(st.id, { marker: m, kind: st.kind, st });
+  return m;
+}
+
+function styleMarker(st) {
+  const rec = markers.get(st.id);
+  if (!rec) return;
+  const m = rec.marker;
+  if (st.kind === "offline") {
+    m.setIcon(offlineSymbol());
+    m.setLabel(null);
+    return;
+  }
+  const color = colorForKnots(st.speed_kn);
+  if (st.kind === "cove" || st.kind === "pws") {
+    m.setIcon(coveArrowSymbol(color, st.dir_deg));   // filled arrow, colored by the knots ramp
+    m.setLabel(null);                                // details show in the info popup on click
+    return;
+  }
+  m.setIcon(officialSymbol(color));
+  m.setLabel(labelFor(st.speed_kn));
+}
+
+function renderOfficialStations() {
+  OFFICIAL_STATIONS.forEach(st => { makeMarker(st); styleMarker(st); });
+  updateCounts();
+}
+
+function openInfo(st, marker) {
+  const spd = (st.speed_kn == null || isNaN(st.speed_kn)) ? "—" : st.speed_kn.toFixed(0) + " kn";
+  const gst = (st.gust_kn == null || isNaN(st.gust_kn)) ? "" : " (gust " + st.gust_kn.toFixed(0) + ")";
+  const dir = (st.dir_deg == null || isNaN(st.dir_deg)) ? "—" : Math.round(st.dir_deg) + "° " + compass(st.dir_deg);
+  const net = st.kind === "official" ? "Official · NWS/NOAA"
+            : st.kind === "offline" ? "NDBC buoy · seasonal/offline"
+            : st.kind === "cove" ? (st.town + " · cove wind (Open-Meteo)") : "PWS / mesonet";
+  const when = st.time ? new Date(st.time).toLocaleString() : "no current observation";
+  const link = st.link ? `<a href="${st.link}" target="_blank" rel="noopener">source ↗</a>` : "";
+  infoWindow.setContent(
+    `<div class="iw"><h3>${st.kind === "cove" ? st.name : st.id}</h3><div class="net">${net}</div>` +
+    `<div class="big" style="color:${colorForKnots(st.speed_kn)}">${spd}${gst}</div>` +
+    `<div class="row">${st.name}</div>` +
+    `<div class="row">dir ${dir}</div>` +
+    `<div class="row" style="color:#5a6b78">${when}</div>` +
+    `<div class="spark" id="iw-spark" style="display:none"></div>` +   // 24h chart: below timestamp
+    forecastHtml(st) +                                                 // 7-day forecast (collapsible)
+    gearHtml(st) + link + `</div>`
+  );
+  infoWindow.open(map, marker);
+  loadSparkline(st);            // best-effort 24h history from the backend
+  setupForecastUI(st);          // wire the 7-day forecast control
+}
+
+/* ===================================================================== *
+ *  Past-24h wind-speed line chart (shown in every station popup)
+ *
+ *  Two data paths, tried in order so the chart ALWAYS draws:
+ *    1. The optional Python backend (true recorded sensor history) — used when
+ *       the page is served by it, or when ?history=URL is given.
+ *    2. Open-Meteo past-24h hourly by lat/lng — client-side, CORS-friendly, no
+ *       key (same source the cove vectors use). This is the default fallback so
+ *       the graph appears even when you just open windmap.html from disk.
+ * ===================================================================== */
+function historyBase() {
+  if (HISTORY_API) return HISTORY_API.replace(/\/$/, "");
+  // Only treat same-origin as a backend when actually served over http(s);
+  // a file:// page has no backend, so we go straight to the Open-Meteo fallback.
+  if (location.protocol === "http:" || location.protocol === "https:") return location.origin;
+  return null;
+}
+
+async function loadSparkline(st) {
+  if (st.lat == null || st.lng == null) return;
+  let pts = null;
+
+  const base = historyBase();
+  if (base) {                                    // 1) try the recorded-history backend
+    try {
+      const r = await fetch(base + "/api/history?spot=" + encodeURIComponent(st.id));
+      if (r.ok) pts = ((await r.json()).readings || []).filter(p => p.speed_kn != null);
+    } catch (e) { /* fall through to Open-Meteo */ }
+  }
+  if (!pts || pts.length < 2) {                  // 2) client-side Open-Meteo fallback
+    try { pts = await fetchOpenMeteoHistory(st); } catch (e) { pts = null; }
+  }
+  if (!pts || pts.length < 2) return;            // nothing worth drawing -> stay hidden
+
+  // Look up the slot only after the awaits, by which point Google has rendered the popup.
+  const slot = document.getElementById("iw-spark");
+  if (!slot) return;                             // popup already closed / replaced
+  slot.innerHTML = `<div class="spark-h">Past 24 hours</div>` + sparklineSvg(pts);
+  slot.style.display = "";
+}
+
+/* Past 24h of hourly wind for one point, straight from Open-Meteo (no key, CORS-OK).
+   Returns [{ts, speed_kn, gust_kn}] oldest->newest, with the forecast tail dropped. */
+async function fetchOpenMeteoHistory(st) {
+  const u = "https://api.open-meteo.com/v1/forecast?latitude=" + st.lat.toFixed(4) +
+            "&longitude=" + st.lng.toFixed(4) +
+            "&hourly=wind_speed_10m,wind_gusts_10m&wind_speed_unit=kn" +
+            "&past_hours=24&forecast_hours=1&timezone=auto";
+  const r = await fetch(u);
+  if (!r.ok) throw new Error("open-meteo " + r.status);
+  const h = (await r.json()).hourly || {};
+  const times = h.time || [], sp = h.wind_speed_10m || [], gu = h.wind_gusts_10m || [];
+  const nowMs = Date.now();
+  const pts = [];
+  for (let i = 0; i < times.length; i++) {
+    if (sp[i] == null) continue;
+    const ms = Date.parse(times[i]);             // ISO local time -> ms
+    if (!isNaN(ms) && ms > nowMs + 30 * 60 * 1000) continue;   // drop future hours
+    pts.push({ ts: isNaN(ms) ? i : ms / 1000, speed_kn: sp[i], gust_kn: gu[i] });
+  }
+  return pts;
+}
+
+/* Build a small line chart: hours along the x-axis, wind speed (knots) up the y-axis,
+   with tick labels, light gridlines, a faint gust band and the steady-wind line. */
+function sparklineSvg(pts) {
+  const W = 240, H = 122, mL = 26, mR = 8, mT = 18, mB = 20;  // mT headroom for the "kn" caption
+  const x0 = mL, x1 = W - mR, y0 = mT, y1 = H - mB;
+  const plotW = x1 - x0, plotH = y1 - y0;
+
+  const t0 = pts[0].ts, t1 = pts[pts.length - 1].ts, span = Math.max(1, t1 - t0);
+  const speeds = pts.map(p => p.speed_kn);
+  const gusts = pts.map(p => (p.gust_kn == null ? p.speed_kn : Math.max(p.gust_kn, p.speed_kn)));
+  const vmax = 30;                                                   // fixed y-axis scale: 0–30 kn
+  const realTime = pts[0].ts > 1e6;                                  // epoch secs vs index fallback
+
+  const X = t => x0 + (t - t0) / span * plotW;
+  const Y = v => y1 - (Math.min(v, vmax) / vmax) * plotH;            // clamp so >30 kn stays on-chart
+  const hourLabel = t => {
+    if (!realTime) return Math.round((t - t1) / 3600) + "h";         // "-18h" style
+    const d = new Date(t * 1000);
+    return (d.getHours() < 10 ? "0" : "") + d.getHours() + ":00";
+  };
+
+  // shade the part of the window that falls before midnight today (i.e. yesterday)
+  const AX = "#9aa7b2", GRID = "#e6ebf0", TXT = "#5a6b78";
+  let shade = "";
+  if (realTime) {
+    const mid = new Date(); mid.setHours(0, 0, 0, 0);
+    const xm = Math.min(x1, Math.max(x0, X(mid.getTime() / 1000)));
+    if (xm > x0 + 0.5)
+      shade = `<rect x="${x0}" y="${y0}" width="${(xm - x0).toFixed(1)}" height="${plotH}" ` +
+              `fill="#9aa7b2" fill-opacity="0.18"/>`;
+  }
+
+  // y-axis: 0 / 15 / 30 knots, with gridlines + labels
+  let yAxis = "";
+  for (const v of [0, vmax / 2, vmax]) {
+    const yy = Y(v).toFixed(1);
+    yAxis += `<line x1="${x0}" y1="${yy}" x2="${x1}" y2="${yy}" stroke="${GRID}" stroke-width="0.8"/>`;
+    yAxis += `<text x="${x0 - 4}" y="${yy}" text-anchor="end" dominant-baseline="middle" ` +
+             `font-size="9" fill="${TXT}">${Math.round(v)}</text>`;
+  }
+  // x-axis: 4 evenly spaced hour ticks
+  let xAxis = "";
+  const TICKS = 4;
+  for (let i = 0; i <= TICKS; i++) {
+    const t = t0 + (span * i) / TICKS, xx = X(t).toFixed(1);
+    const anchor = i === 0 ? "start" : i === TICKS ? "end" : "middle";
+    xAxis += `<text x="${xx}" y="${y1 + 12}" text-anchor="${anchor}" ` +
+             `font-size="9" fill="${TXT}">${hourLabel(t)}</text>`;
+  }
+
+  const line = pts.map((p, i) => (i ? "L" : "M") + X(p.ts).toFixed(1) + "," + Y(speeds[i]).toFixed(1)).join(" ");
+  const gustLine = pts.map((p, i) => (i ? "L" : "M") + X(p.ts).toFixed(1) + "," + Y(gusts[i]).toFixed(1)).join(" ");
+  const gustArea = gustLine + ` L${X(t1).toFixed(1)},${y1} L${X(t0).toFixed(1)},${y1} Z`;
+  const last = pts[pts.length - 1], col = colorForKnots(last.speed_kn);
+
+  return `<svg viewBox="0 0 ${W} ${H}">` +
+         shade + yAxis + xAxis +
+         // axis lines
+         `<line x1="${x0}" y1="${y0}" x2="${x0}" y2="${y1}" stroke="${AX}" stroke-width="1"/>` +
+         `<line x1="${x0}" y1="${y1}" x2="${x1}" y2="${y1}" stroke="${AX}" stroke-width="1"/>` +
+         // y-axis caption (knots) — sits in the top margin, above the "30" tick
+         `<text x="${x0 - 4}" y="10" text-anchor="end" font-size="8" fill="${TXT}">kn</text>` +
+         // data
+         `<path d="${gustArea}" fill="${col}" fill-opacity="0.12" stroke="none"/>` +
+         `<path d="${line}" fill="none" stroke="${col}" stroke-width="1.6" ` +
+         `stroke-linejoin="round" stroke-linecap="round"/>` +
+         `<circle cx="${X(last.ts).toFixed(1)}" cy="${Y(last.speed_kn).toFixed(1)}" r="2.2" fill="${col}"/>` +
+         `</svg>`;
+}
+
+function compass(deg) {
+  const dirs = ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
+  return dirs[Math.round(((deg % 360) / 22.5)) % 16];
+}
+
+/* ===================================================================== *
+ *  Live data
+ * ===================================================================== */
+const MS_TO_KN = 1.94384, KMH_TO_KN = 0.539957;
+
+async function refreshAll() {
+  setStatus("Updating…");
+  const jobs = [fetchNWS("KBDR"), fetchNWS("KDXR"), fetchCoops("8467150")];
+  if (SYNOPTIC_TOKEN) jobs.push(fetchSynoptic());
+  const results = await Promise.allSettled(jobs);
+  const ok = results.filter(r => r.status === "fulfilled").length;
+  updateCounts();
+  const stamp = new Date().toLocaleTimeString();
+  setStatus(`Updated ${stamp} · ${ok}/${results.length} sources` +
+            (SYNOPTIC_TOKEN ? "" : " · add a Synoptic token for the PWS layer"));
+}
+
+function applyLive(id, data) {
+  const st = OFFICIAL_STATIONS.find(s => s.id === id) || (markers.get(id) || {}).st;
+  if (!st) return;
+  Object.assign(st, data);
+  styleMarker(st);
+}
+
+async function fetchNWS(id) {
+  const r = await fetch(`https://api.weather.gov/stations/${id}/observations/latest`,
+    { headers: { "Accept": "application/geo+json" } });
+  if (!r.ok) throw new Error("nws " + id + " " + r.status);
+  const p = (await r.json()).properties || {};
+  applyLive(id, {
+    speed_kn: toKn(p.windSpeed),
+    gust_kn:  toKn(p.windGust),
+    dir_deg:  p.windDirection ? p.windDirection.value : null,
+    time:     p.timestamp,
+  });
+}
+function toKn(q) {
+  if (!q || q.value == null) return null;
+  if (q.unitCode && q.unitCode.indexOf("km_h") >= 0) return q.value * KMH_TO_KN;
+  return q.value * MS_TO_KN; // wmoUnit:m_s-1
+}
+
+async function fetchCoops(id) {
+  const u = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=wind&date=latest" +
+            "&station=" + id + "&units=english&time_zone=lst_ldt&format=json";
+  const r = await fetch(u);
+  if (!r.ok) throw new Error("coops " + r.status);
+  const d = (await r.json()).data;
+  if (!d || !d.length) throw new Error("coops empty");
+  const o = d[0];
+  applyLive(id, {
+    speed_kn: num(o.s), gust_kn: num(o.g), dir_deg: num(o.d), time: o.t,
+  });
+}
+function num(x) { const v = parseFloat(x); return isNaN(v) ? null : v; }
+
+async function fetchSynoptic() {
+  const b = COUNTY_BBOX;
+  const u = "https://api.synopticdata.com/v2/stations/latest?token=" +
+    encodeURIComponent(SYNOPTIC_TOKEN) +
+    "&bbox=" + [b.minLng, b.minLat, b.maxLng, b.maxLat].join(",") +
+    "&vars=wind_speed,wind_gust,wind_direction&units=speed|kts&status=active&within=120";
+  const r = await fetch(u);
+  if (!r.ok) throw new Error("synoptic " + r.status);
+  const stations = (await r.json()).STATION || [];
+  const known = new Set(OFFICIAL_STATIONS.map(s => s.id));
+  for (const s of stations) {
+    if (known.has(s.STID)) continue;                 // dedupe vs official layer
+    const o = s.OBSERVATIONS || {};
+    const spd = o.wind_speed_value_1, gst = o.wind_gust_value_1, dir = o.wind_direction_value_1;
+    if (!spd) continue;                              // wind-reading stations only
+    const st = {
+      id: s.STID, name: s.NAME || s.STID, kind: "pws",
+      lat: parseFloat(s.LATITUDE), lng: parseFloat(s.LONGITUDE),
+      speed_kn: spd ? spd.value : null,
+      gust_kn:  gst ? gst.value : null,
+      dir_deg:  dir ? dir.value : null,
+      time: spd ? spd.date_time : null,
+      link: "https://viewer.synopticdata.com/" + encodeURIComponent(s.STID),
+    };
+    if (isNaN(st.lat) || isNaN(st.lng)) continue;
+    if (!markers.has(st.id)) makeMarker(st);
+    else markers.get(st.id).st = Object.assign(markers.get(st.id).st, st);
+    styleMarker(st);
+  }
+  updateCounts();
+}
+
+/* ===================================================================== *
+ *  Layer toggles + counts
+ * ===================================================================== */
+function wireTierToggles() {
+  const map3 = { official: "t-official", cove: "t-cove", pws: "t-pws", offline: "t-offline" };
+  for (const [kind, elId] of Object.entries(map3)) {
+    document.getElementById(elId).addEventListener("change", e => {
+      for (const rec of markers.values()) {
+        if (rec.kind === kind) rec.marker.setMap(e.target.checked ? map : null);
+      }
+    });
+  }
+}
+
+function updateCounts() {
+  let o = 0, p = 0, f = 0, c = 0;
+  for (const rec of markers.values()) {
+    if (rec.kind === "official") o++;
+    else if (rec.kind === "cove") c++;
+    else if (rec.kind === "pws") p++;
+    else f++;
+  }
+  document.getElementById("c-official").textContent = o;
+  document.getElementById("c-cove").textContent = c;
+  document.getElementById("c-pws").textContent = p;
+  document.getElementById("c-offline").textContent = f;
+}
+
+/* ===================================================================== *
+ * Rider profile + twin-tip chart
+ *  The CHART here is used ONLY for the twin-tip recommendation: by WEIGHT
+ *  and SKILL it gives a twin-tip length range (a rider size, taken
+ *  straight from the chart). Kite sizing lives in the wind × weight
+ *  lookup chart further below.
+ * ===================================================================== */
+
+/* weight bands (upper lb bound) -> kite m² range & twin-tip cm range, by tier
+   (kite columns are vestigial — kept for reference; twin-tips drive the chart) */
+const CHART = [
+  { maxLb: 130,      beginner: { kite: [8, 9],   tt: [138, 142] }, interadv: { kite: [7, 8],   tt: [130, 134] } },
+  { maxLb: 160,      beginner: { kite: [10, 11], tt: [140, 145] }, interadv: { kite: [9, 10],  tt: [134, 138] } },
+  { maxLb: 190,      beginner: { kite: [12, 12], tt: [144, 148] }, interadv: { kite: [11, 12], tt: [138, 142] } },
+  { maxLb: Infinity, beginner: { kite: [14, 15], tt: [148, 160] }, interadv: { kite: [12, 14], tt: [142, 146] } },
+];
+function chartRow(weightLb, skill) {
+  const tier = skill === "beginner" ? "beginner" : "interadv";  // intermediate/advanced share a column
+  return (CHART.find(b => weightLb <= b.maxLb) || CHART[CHART.length - 1])[tier];
+}
+
+const PROFILE_KEY = "kitecast.profile";
+const DEFAULT_PROFILE = { weight_lb: 175, skill: "advanced", kites_m2: [7, 9, 12], twintips_cm: [] };
+function loadProfile() {
+  try { const j = JSON.parse(localStorage.getItem(PROFILE_KEY)); if (j) return Object.assign({}, DEFAULT_PROFILE, j); }
+  catch (e) { /* fall through to default */ }
+  return Object.assign({}, DEFAULT_PROFILE);
+}
+function saveProfile(p) { localStorage.setItem(PROFILE_KEY, JSON.stringify(p)); }
+
+/* clean steady/gust knots for the sizing model (gust is forced >= steady) */
+function gustAnalysis(speed_kn, gust_kn) {
+  const speed = Math.max(speed_kn || 0, 0.1);
+  const gust = (gust_kn == null || isNaN(gust_kn)) ? speed : Math.max(gust_kn, speed);
+  return { speed_kn: speed, gust_kn: gust };
+}
+
+/* ---- kite sizing from a wind × weight lookup chart --------------------
+ *  Rows are wind-speed bands (knots); columns are rider weight bands (kg).
+ *  Each cell is the recommended kite range [lo, hi] m² for an *intermediate*
+ *  rider; null (—) means not enough wind for that rider even on the biggest
+ *  kite. Skill then shifts the whole range: beginner −1 m² (easier to handle),
+ *  intermediate ±0, advanced +1 m² (more power for jumps).
+ *  Steady wind picks the row — gusts are not used for sizing.
+ */
+const WIND_BANDS   = [8, 10, 12, 14, 16, 20, 25, 30, 35];   // lower bound (kn) of each row
+const WEIGHT_BANDS = [55, 65, 75, 85, 95, 110, Infinity];   // upper bound (kg) of each column
+
+/* KITE_CHART[windRow][weightCol] = [lo, hi] m², or null when out of range. */
+const KITE_CHART = [
+  /* 8–10  */ [[17,17],[17,17],  null,   null,   null,   null,   null ],
+  /* 10–12 */ [[15,17],[15,17],[17,17],  null,   null,   null,   null ],
+  /* 12–14 */ [[13,15],[14,16],[14,16],[15,17],[17,17],[17,17],  null ],
+  /* 14–16 */ [[12,13],[12,14],[13,14],[14,15],[15,16],[16,17],[17,17]],
+  /* 16–19 */ [[10,11],[11,12],[11,12],[11,12],[12,13],[13,14],[14,15]],
+  /* 20–24 */ [[ 8, 9],[ 9, 9],[ 9,10],[ 9,10],[10,11],[11,12],[12,13]],
+  /* 25–30 */ [[ 6, 7],[ 7, 7],[ 7, 8],[ 7, 8],[ 8, 9],[ 9, 9],[ 9,10]],
+  /* 30–35 */ [[ 5, 6],[ 6, 6],[ 6, 6],[ 6, 7],[ 7, 7],[ 7, 8],[ 8, 8]],
+  /* 35+   */ [[ 4, 5],[ 5, 5],[ 5, 5],[ 5, 6],[ 6, 6],[ 6, 7],[ 7, 7]],
+];
+const SKILL_OFFSET = { beginner: -1, intermediate: 0, advanced: 1 };   // m² shift by skill
+const KITE_FLOOR = 4, KITE_CEIL = 14;      // not worth taking anything >14m out
+const LB_TO_KG = 0.453592;                 // My-gear weight is in lb; the chart is in kg
+
+/* ---- gust safety: the gust delta (gust − steady wind) drives a size-down on
+ *  top of the chart pick, plus a safety status. `down` is the [min, max] m² to
+ *  shave off; `noGo` marks conditions where the recommendation is "stay ashore".
+ */
+const GUST_BANDS = [
+  { max: 5,        down: [0, 0], status: "SAFE",        color: "#16a34a", label: "normal variation" },
+  { max: 8,        down: [0, 0], status: "CAUTION",     color: "#d97706", label: "ride with caution, less enjoyable" },
+  { max: 12,       down: [1, 2], status: "SIZE DOWN",   color: "#f97316", label: "size down 1–2 m" },
+  { max: 15,       down: [2, 3], status: "HIGH RISK",   color: "#ea580c", label: "size down 2–3 m, or don't go out" },
+  { max: Infinity, down: [0, 0], status: "STAY ASHORE", color: "#dc2626", label: "do not go out", noGo: true },
+];
+function gustBand(delta) {                  // gust − steady wind (kn) -> band; negative/NaN => SAFE
+  const d = Math.max(0, delta || 0);
+  return GUST_BANDS.find(b => d <= b.max) || GUST_BANDS[GUST_BANDS.length - 1];
+}
+
+function windRow(speed_kn) {               // highest band whose lower bound <= wind; -1 if below chart
+  let idx = -1;
+  for (let i = 0; i < WIND_BANDS.length; i++) if (speed_kn >= WIND_BANDS[i]) idx = i;
+  return idx;
+}
+function weightCol(weightKg) {             // first band whose upper bound >= weight
+  for (let i = 0; i < WEIGHT_BANDS.length; i++) if (weightKg <= WEIGHT_BANDS[i]) return i;
+  return WEIGHT_BANDS.length - 1;
+}
+
+function recommendKite(profile, gust) {
+  const weightKg = profile.weight_lb * LB_TO_KG;
+  const wind = gust.speed_kn;                          // steady wind picks the row
+  const off  = SKILL_OFFSET[profile.skill] || 0;
+  const gb   = gustBand(gust.gust_kn - wind);          // gust delta -> size-down + safety status
+  const base = { lo: null, hi: null, mid: null, eff: wind, gust: gb, pick: null, powered: "none" };
+
+  const row = windRow(wind);
+  if (row < 0)
+    return { ...base, note: `under ${WIND_BANDS[0]} kn. Even a 17 m² kite won't fly` };
+  const cell = KITE_CHART[row][weightCol(weightKg)];
+  if (!cell)
+    return { ...base, note: "not enough wind. Even a 17 m² kite is underpowered" };
+
+  // chart range shifted by skill, then sized down for gusts, then clamped
+  const clamp = v => Math.max(KITE_FLOOR, Math.min(KITE_CEIL, v));
+  const lo  = clamp(cell[0] + off - gb.down[1]);   // low end drops by the larger size-down
+  const hi  = clamp(cell[1] + off - gb.down[0]);   // high end drops by the smaller
+  const mid = Math.round(((lo + hi) / 2) * 10) / 10;
+  const ranged = { lo, hi, mid, eff: wind, gust: gb, pick: null, powered: "none" };
+
+  const kites = (profile.kites_m2 || []).slice().sort((a, b) => a - b);
+  if (!kites.length) return { ...ranged, note: "no kites entered" };
+
+  // pick the owned kite closest to the target, flagging if none is in range
+  const band = [lo * 0.9, hi * 1.1];   // a little slack around the range
+  const good = kites.filter(k => k >= band[0] && k <= band[1]);
+  const closest = arr => arr.reduce((b, k) => Math.abs(k - mid) < Math.abs(b - mid) ? k : b);
+  let pick, powered;
+  if (good.length) { pick = closest(good); powered = "good"; }
+  else { pick = closest(kites); powered = pick < mid ? "underpowered" : "overpowered"; }
+  return { lo, hi, mid, eff: wind, gust: gb, pick, powered };
+}
+function recommendTwintip(profile) {
+  const row = chartRow(profile.weight_lb, profile.skill);
+  const mid = (row.tt[0] + row.tt[1]) / 2;
+  const owned = (profile.twintips_cm || []).slice().sort((a, b) => a - b);
+  const pick = owned.length ? owned.reduce((b, c) => Math.abs(c - mid) < Math.abs(b - mid) ? c : b) : null;
+  return { pick, ideal: row.tt };
+}
+function fmtRange(lo, hi, unit) {
+  const a = Math.round(lo), b = Math.round(hi);
+  return (a === b ? `${a}` : `${a}–${b}`) + " " + unit;
+}
+
+/* gear recommendation block for the station popup */
+function gearHtml(st) {
+  if (st.speed_kn == null || isNaN(st.speed_kn)) return "";
+  const p = loadProfile();
+  const gust = gustAnalysis(st.speed_kn, st.gust_kn);
+  const k = recommendKite(p, gust);
+  const tt = recommendTwintip(p);
+  const POW = { good: "#16a34a", underpowered: "#d97706", overpowered: "#dc2626", none: "#64748b" };
+  let html = `<div class="gear"><div class="gear-h">Your gear · ${p.skill}, ${Math.round(p.weight_lb)} lb</div>`;
+  html += k.pick != null
+    ? `<div class="row"><b>Kite</b> ${k.pick} m² <span style="color:${POW[k.powered]}">· ${k.powered}</span></div>`
+    : `<div class="row"><b>Kite</b> — ${k.note}</div>`;
+  html += tt.pick != null
+    ? `<div class="row"><b>Twin-tip</b> ${tt.pick} cm</div>`
+    : `<div class="row"><b>Twin-tip</b> — none entered</div>`;
+  // gust safety status (only when the station reports a gust)
+  if (st.gust_kn != null && !isNaN(st.gust_kn) && k.gust) {
+    const g = k.gust, d = Math.round(gust.gust_kn - gust.speed_kn);
+    html += `<div class="row" style="color:${g.color}">${g.icon} <b>${g.status}</b> · gust +${d} kn — ${g.label}</div>`;
+  }
+  const ttMid = (tt.ideal[0] + tt.ideal[1]) / 2;
+  const needKite = k.lo != null && k.powered !== "good";   // null lo => out of range; note already shown
+  const needBoard = tt.pick == null || Math.abs(tt.pick - ttMid) > 6;
+  if (needKite || needBoard) {   // quiver lacks a good match -> recommend the ideal gear
+    html += `<div class="gear-h2">If you had any gear</div>`;
+    if (needKite) html += `<div class="row">Kite ≈ <b>${fmtRange(k.lo, k.hi, "m²")}</b></div>`;
+    if (needBoard) html += `<div class="row">Twin-tip ≈ <b>${fmtRange(tt.ideal[0], tt.ideal[1], "cm")}</b></div>`;
+    html += `<div class="row" style="color:#94a3b8">Chart · ${Math.round(k.eff)} kn steady</div>`;
+  }
+  return html + `</div>`;
+}
+
+/* ---- "My gear" profile page (modal) ---- */
+function setupGearModal() {
+  const modal = document.getElementById("gear-modal");
+  const $ = id => document.getElementById(id);
+  $("gear-btn").addEventListener("click", () => { fillGearForm(loadProfile()); modal.style.display = "flex"; });
+  $("g-cancel").addEventListener("click", () => { modal.style.display = "none"; });
+  $("g-save").addEventListener("click", () => {
+    saveProfile(readGearForm());
+    modal.style.display = "none";
+    if (infoWindow) infoWindow.close();   // next click recomputes with the new profile
+  });
+  modal.addEventListener("click", e => { if (e.target === modal) modal.style.display = "none"; });
+}
+function fillGearForm(p) {
+  const $ = id => document.getElementById(id);
+  $("g-skill").value = p.skill;
+  $("g-weight").value = p.weight_lb;
+  $("g-kites").value = (p.kites_m2 || []).join(", ");
+  $("g-twintips").value = (p.twintips_cm || []).join(", ");
+}
+function readGearForm() {
+  const $ = id => document.getElementById(id);
+  const list = s => (s || "").split(",").map(x => parseFloat(x.trim())).filter(x => !isNaN(x));
+  return {
+    weight_lb: parseFloat($("g-weight").value) || DEFAULT_PROFILE.weight_lb,
+    skill: $("g-skill").value,
+    kites_m2: list($("g-kites").value),
+    twintips_cm: list($("g-twintips").value),
+  };
+}
+
+/* ===================================================================== *
+ *  Coastal cove wind vectors (Greenwich -> Housatonic River)
+ *
+ *  A stationary wind arrow in each named cove / harbor / tidal inlet along
+ *  the Fairfield County shore, ordered WEST -> EAST. Coordinates are from
+ *  USGS GNIS / NOAA tide stations where available (a few nudged onto the
+ *  water at the inlet mouth). Each arrow shows the current model wind at
+ *  that point (Open-Meteo, no key): rotated to wind direction, labelled with
+ *  speed in knots, colored by the shared knots ramp. Minor inlets without an
+ *  authoritative coordinate (Pine Creek, Cedar Creek, Gorham Pond) are
+ *  intentionally omitted.
+ * ===================================================================== */
+const COVES = [
+  { id: "cv-captain-harbor",    name: "Captain Harbor",            town: "Greenwich",            lat: 41.0010, lng: -73.6259 },
+  { id: "cv-cos-cob",           name: "Cos Cob Harbor",            town: "Greenwich",            lat: 41.0250, lng: -73.5958 },
+  { id: "cv-greenwich-cove",    name: "Greenwich Cove",            town: "Greenwich",            lat: 41.0176, lng: -73.5746 },
+  { id: "cv-stamford-harbor",   name: "Stamford Harbor",           town: "Stamford",             lat: 41.0383, lng: -73.5467 },
+  { id: "cv-westcott-cove",     name: "Westcott Cove",             town: "Stamford",             lat: 41.0354, lng: -73.5185 },
+  { id: "cv-holly-pond",        name: "Holly Pond",                town: "Stamford/Darien",      lat: 41.0440, lng: -73.4990 },
+  { id: "cv-five-mile-river",   name: "Five Mile River",           town: "Darien/Norwalk",       lat: 41.0650, lng: -73.4450 },
+  { id: "cv-wilson-cove",       name: "Wilson Cove",               town: "Norwalk",              lat: 41.0708, lng: -73.4303 },
+  { id: "cv-sheffield-island",  name: "Sheffield Island",          town: "Norwalk",              lat: 41.0481, lng: -73.4203 },
+  { id: "cv-norwalk-harbor",    name: "Norwalk Harbor",            town: "Norwalk",              lat: 41.0901, lng: -73.4092 },
+  { id: "cv-saugatuck",         name: "Saugatuck Harbor",          town: "Westport",             lat: 41.1050, lng: -73.3680 },
+  { id: "cv-cockenoe-island",   name: "Cockenoe Island",           town: "Westport",             lat: 41.0828, lng: -73.3575 },
+  { id: "cv-sherwood",          name: "Sherwood Mill Pond",        town: "Westport",             lat: 41.1158, lng: -73.3289 },
+  { id: "cv-southport",         name: "Southport Harbor",          town: "Fairfield",            lat: 41.1247, lng: -73.2881 },
+  { id: "cv-ash-creek",         name: "Ash Creek",                 town: "Fairfield/Bridgeport", lat: 41.1426, lng: -73.2323 },
+  { id: "cv-black-rock",        name: "Black Rock Harbor",         town: "Bridgeport",           lat: 41.1487, lng: -73.2201 },
+  { id: "cv-bridgeport-harbor", name: "Bridgeport Harbor",         town: "Bridgeport",           lat: 41.1567, lng: -73.1797 },
+  { id: "cv-lewis-gut",         name: "Lewis Gut / Great Meadows", town: "Stratford",            lat: 41.1600, lng: -73.1300 },
+  { id: "cv-housatonic",        name: "Housatonic River mouth",    town: "Stratford",            lat: 41.1650, lng: -73.1070 },
+];
+
+function renderCoveVectors() {
+  COVES.forEach(c => {
+    c.kind = "cove";
+    c.link = "https://www.openstreetmap.org/?mlat=" + c.lat + "&mlon=" + c.lng + "#map=15/" + c.lat + "/" + c.lng;
+    makeMarker(c);
+    styleMarker(c);          // gray arrow until the model wind loads
+  });
+  updateCounts();
+  fetchCoveWinds();
+  setInterval(fetchCoveWinds, REFRESH_MS);
+}
+
+/* one Open-Meteo request for all cove points -> current wind in knots */
+async function fetchCoveWinds() {
+  const url = "https://api.open-meteo.com/v1/forecast?latitude=" +
+    COVES.map(c => c.lat.toFixed(4)).join(",") + "&longitude=" +
+    COVES.map(c => c.lng.toFixed(4)).join(",") +
+    "&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kn&timezone=auto";
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error("open-meteo " + r.status);
+    const j = await r.json();
+    const arr = Array.isArray(j) ? j : [j];
+    for (let i = 0; i < COVES.length && i < arr.length; i++) {
+      const c = arr[i].current || {};
+      Object.assign(COVES[i], {
+        speed_kn: c.wind_speed_10m, gust_kn: c.wind_gusts_10m,
+        dir_deg: c.wind_direction_10m, time: c.time,
+      });
+      styleMarker(COVES[i]);
+    }
+    updateCounts();
+  } catch (e) {
+    /* leave the cove arrows gray if the model fetch fails */
+  }
+}
+
+/* ===================================================================== *
+ *  Beaches — sand-only polygons, colored light tan.
+ *
+ *  Source: OpenStreetMap `natural=beach` ways + multipolygon relations within
+ *  the county frame (Overpass). natural=beach maps the SAND surface itself, so
+ *  coverage follows the real beach, not the surrounding park. Relation outer
+ *  rings were pre-stitched and coordinates rounded to ~1 m, then baked in here
+ *  so the layer is exact, instant, and works from file:// with no live fetch.
+ * ===================================================================== */
+const BEACH_FILL = "#e8d6a8";   // light tan sand
+const BEACHES_GEOJSON = {"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Weed Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.49346,41.04696],[-73.49345,41.04692],[-73.49347,41.04686],[-73.49353,41.04678],[-73.49361,41.04667],[-73.49371,41.04664],[-73.49191,41.04615],[-73.49122,41.04581],[-73.49093,41.04557],[-73.49089,41.0454],[-73.4906,41.04563],[-73.49171,41.04629],[-73.49165,41.0464],[-73.49297,41.04674],[-73.49346,41.04696]]]}},{"type":"Feature","properties":{"name":"Long Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.14074,41.15015],[-73.14078,41.15019],[-73.14114,41.15038],[-73.14145,41.15052],[-73.14172,41.15056],[-73.1426,41.15087],[-73.14301,41.15104],[-73.14307,41.15115],[-73.14352,41.15151],[-73.14378,41.15164],[-73.14413,41.1518],[-73.14536,41.15217],[-73.1459,41.15226],[-73.14601,41.15229],[-73.14611,41.15231],[-73.14694,41.15276],[-73.14741,41.15295],[-73.14803,41.15313],[-73.14861,41.15325],[-73.14887,41.15334],[-73.14904,41.15336],[-73.14915,41.15334],[-73.1492,41.15327],[-73.14927,41.15313],[-73.14935,41.15316],[-73.15023,41.15347],[-73.15054,41.15362],[-73.15084,41.15372],[-73.15206,41.15402],[-73.15259,41.15419],[-73.15269,41.15423],[-73.15339,41.15454],[-73.15436,41.15487],[-73.15548,41.15519],[-73.15669,41.15552],[-73.1568,41.15554],[-73.15723,41.15583],[-73.15731,41.15586],[-73.15743,41.15594],[-73.15785,41.15609],[-73.1583,41.15621],[-73.15873,41.15637],[-73.16,41.15677],[-73.1596,41.15715],[-73.15855,41.15685],[-73.15778,41.15668],[-73.15713,41.15633],[-73.15631,41.15611],[-73.15607,41.15604],[-73.15589,41.15602],[-73.15561,41.15591],[-73.15534,41.15577],[-73.155,41.15558],[-73.15452,41.15551],[-73.15111,41.15447],[-73.14924,41.15387],[-73.14891,41.15383],[-73.14871,41.15377],[-73.14825,41.15357],[-73.1477,41.15353],[-73.14729,41.15344],[-73.14672,41.15324],[-73.14587,41.15288],[-73.14489,41.15252],[-73.1446,41.15251],[-73.14444,41.15244],[-73.14439,41.15234],[-73.14406,41.15223],[-73.14375,41.1521],[-73.14321,41.15182],[-73.14251,41.15159],[-73.14183,41.15118],[-73.14118,41.15088],[-73.1409,41.15075],[-73.14064,41.15057],[-73.14032,41.15042],[-73.13978,41.15017],[-73.13968,41.15013],[-73.13933,41.14998],[-73.13818,41.14959],[-73.13769,41.14945],[-73.13754,41.14945],[-73.13725,41.14896],[-73.13719,41.14871],[-73.13725,41.14867],[-73.13745,41.1488],[-73.1379,41.14893],[-73.13802,41.14895],[-73.13854,41.14919],[-73.13912,41.14941],[-73.13975,41.14959],[-73.1402,41.14975],[-73.1403,41.14983],[-73.14036,41.1499],[-73.14074,41.15015]]]}},{"type":"Feature","properties":{"name":"Penfield Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.24134,41.13314],[-73.24293,41.13414],[-73.24256,41.1345],[-73.24315,41.13492],[-73.24229,41.13581],[-73.24149,41.13554],[-73.24134,41.13583],[-73.24109,41.13624],[-73.2405,41.13608],[-73.24036,41.13604],[-73.23998,41.13592],[-73.24036,41.13519],[-73.24045,41.13486],[-73.2406,41.13453],[-73.24067,41.13433],[-73.24075,41.13416],[-73.24085,41.13389],[-73.24094,41.13357],[-73.24111,41.13303],[-73.24134,41.13314]]]}},{"type":"Feature","properties":{"name":"Lordship Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.12537,41.14925],[-73.12358,41.15004],[-73.12268,41.15049],[-73.12235,41.1507],[-73.1217,41.15099],[-73.12113,41.15124],[-73.12029,41.1516],[-73.11977,41.15181],[-73.11921,41.15205],[-73.11876,41.15217],[-73.1186,41.15221],[-73.11842,41.15221],[-73.11809,41.15219],[-73.11721,41.15213],[-73.11633,41.15201],[-73.11381,41.15171],[-73.11264,41.15156],[-73.11269,41.15113],[-73.11299,41.15118],[-73.11326,41.15121],[-73.11347,41.15124],[-73.11382,41.15129],[-73.11401,41.15132],[-73.11448,41.15138],[-73.1153,41.1515],[-73.11575,41.15151],[-73.11658,41.15154],[-73.11689,41.15153],[-73.1172,41.15152],[-73.11737,41.15151],[-73.11802,41.1513],[-73.1188,41.15101],[-73.1195,41.15074],[-73.1205,41.1504],[-73.12095,41.15025],[-73.12152,41.15006],[-73.12217,41.1498],[-73.12288,41.14948],[-73.1236,41.14909],[-73.1243,41.14858],[-73.12471,41.14842],[-73.12518,41.14832],[-73.12599,41.14825],[-73.127,41.14818],[-73.12809,41.14783],[-73.12748,41.14818],[-73.12745,41.1482],[-73.12659,41.14868],[-73.12648,41.14889],[-73.12537,41.14925]]]}},{"type":"Feature","properties":{"name":"Sasco Hill Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.27936,41.12546],[-73.27925,41.1256],[-73.27919,41.1257],[-73.27914,41.12583],[-73.27897,41.12598],[-73.27862,41.12585],[-73.27845,41.12574],[-73.27826,41.12563],[-73.2781,41.12554],[-73.27795,41.12546],[-73.27783,41.12538],[-73.27768,41.1253],[-73.27757,41.12525],[-73.27746,41.12518],[-73.27731,41.12511],[-73.27713,41.125],[-73.27695,41.12491],[-73.27676,41.12486],[-73.27654,41.12482],[-73.27615,41.12481],[-73.27612,41.1247],[-73.276,41.1247],[-73.27569,41.12471],[-73.27556,41.12469],[-73.27558,41.12454],[-73.27667,41.12454],[-73.27702,41.12454],[-73.27724,41.12453],[-73.27836,41.12488],[-73.279,41.12504],[-73.27928,41.12511],[-73.2796,41.12515],[-73.27943,41.12534],[-73.27936,41.12546]]]}},{"type":"Feature","properties":{"name":"Jennings Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.23602,41.14307],[-73.23575,41.14303],[-73.23564,41.14312],[-73.2356,41.14318],[-73.23551,41.14338],[-73.23553,41.14345],[-73.2355,41.14362],[-73.23541,41.14379],[-73.23524,41.14383],[-73.23515,41.14382],[-73.23489,41.1439],[-73.23467,41.14373],[-73.23431,41.14345],[-73.23299,41.14246],[-73.23298,41.14242],[-73.23301,41.14238],[-73.23307,41.14239],[-73.23348,41.14269],[-73.23376,41.14286],[-73.23385,41.1429],[-73.23392,41.14288],[-73.23404,41.14286],[-73.23427,41.14274],[-73.23443,41.14267],[-73.23461,41.14256],[-73.23473,41.14246],[-73.23482,41.1424],[-73.23504,41.14224],[-73.23523,41.14207],[-73.23541,41.1419],[-73.23564,41.14163],[-73.23589,41.14133],[-73.23615,41.14103],[-73.23632,41.14088],[-73.2365,41.14071],[-73.2369,41.14023],[-73.23757,41.13938],[-73.23779,41.13911],[-73.23803,41.13883],[-73.23829,41.13854],[-73.23895,41.13878],[-73.23959,41.13902],[-73.23946,41.13912],[-73.23879,41.13958],[-73.23763,41.14094],[-73.23759,41.14099],[-73.2377,41.14107],[-73.2377,41.14122],[-73.23759,41.14146],[-73.2373,41.14178],[-73.23727,41.14179],[-73.23695,41.14185],[-73.23617,41.14288],[-73.23614,41.14292],[-73.23602,41.14307]]]}},{"type":"Feature","properties":{"name":"Southport Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.29876,41.12483],[-73.29885,41.12486],[-73.29877,41.1249],[-73.29869,41.12491],[-73.29862,41.12491],[-73.29814,41.1251],[-73.29803,41.12516],[-73.29804,41.12517],[-73.2979,41.12523],[-73.29759,41.12537],[-73.29721,41.12555],[-73.29706,41.1256],[-73.29692,41.12567],[-73.2968,41.12574],[-73.2968,41.12578],[-73.29605,41.12607],[-73.2958,41.12617],[-73.29559,41.12628],[-73.29542,41.12637],[-73.29535,41.12643],[-73.29531,41.12639],[-73.29586,41.12611],[-73.29621,41.1259],[-73.2968,41.12557],[-73.2972,41.12532],[-73.29751,41.12507],[-73.29762,41.12491],[-73.29777,41.12506],[-73.29796,41.12502],[-73.29809,41.12501],[-73.29847,41.1249],[-73.29876,41.12483]]]}},{"type":"Feature","properties":{"name":"South Pine Creek Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.26877,41.12028],[-73.26892,41.1204],[-73.26919,41.12048],[-73.2697,41.12061],[-73.2702,41.12074],[-73.2705,41.12081],[-73.27076,41.12084],[-73.27107,41.12085],[-73.27219,41.12082],[-73.27223,41.12098],[-73.27198,41.12099],[-73.27142,41.12109],[-73.27118,41.12106],[-73.27103,41.12102],[-73.27094,41.12119],[-73.27087,41.12134],[-73.2707,41.12129],[-73.27078,41.1211],[-73.27078,41.12106],[-73.27073,41.121],[-73.27016,41.12096],[-73.2696,41.12085],[-73.26913,41.12078],[-73.26878,41.12066],[-73.26869,41.12059],[-73.26877,41.12028]]]}},{"type":"Feature","properties":{"name":"Twixt Hills Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.50794,41.32611],[-73.50791,41.32633],[-73.50708,41.32634],[-73.50707,41.32611],[-73.5072,41.32609],[-73.50734,41.32606],[-73.50774,41.3261],[-73.50794,41.32611]]]}},{"type":"Feature","properties":{"name":"Lake Mohegan Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.25422,41.20292],[-73.25444,41.20274],[-73.25435,41.20266],[-73.25437,41.2026],[-73.25426,41.20247],[-73.254,41.20215],[-73.25398,41.20216],[-73.25386,41.20223],[-73.2529,41.20279],[-73.25311,41.20294],[-73.25312,41.20313],[-73.25327,41.20322],[-73.25345,41.20303],[-73.25365,41.20291],[-73.2538,41.20291],[-73.25391,41.20287],[-73.25419,41.20288],[-73.25422,41.20292]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.24723,41.31248],[-73.24716,41.31251],[-73.24706,41.31254],[-73.24694,41.31257],[-73.24676,41.31259],[-73.24663,41.31259],[-73.24617,41.3126],[-73.24591,41.3126],[-73.24565,41.31259],[-73.24554,41.31256],[-73.24547,41.31254],[-73.24512,41.31243],[-73.24494,41.31234],[-73.24523,41.31198],[-73.24528,41.31201],[-73.24551,41.31213],[-73.24618,41.3122],[-73.24669,41.3122],[-73.24691,41.3122],[-73.24715,41.3122],[-73.24723,41.31248]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.43724,41.29885],[-73.43718,41.29883],[-73.437,41.29878],[-73.43692,41.29876],[-73.43676,41.29889],[-73.43673,41.29905],[-73.43656,41.29902],[-73.43647,41.29871],[-73.4368,41.29853],[-73.43716,41.2987],[-73.43724,41.29885]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.50184,41.38533],[-73.50177,41.3854],[-73.50081,41.38508],[-73.50074,41.38495],[-73.50082,41.38486],[-73.50087,41.38488],[-73.50103,41.38495],[-73.50132,41.38502],[-73.50149,41.38508],[-73.50161,41.38519],[-73.50184,41.38533]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.15255,41.52669],[-73.15251,41.5268],[-73.15264,41.52678],[-73.15281,41.52677],[-73.15304,41.52678],[-73.15354,41.52688],[-73.15352,41.52676],[-73.15322,41.52673],[-73.1532,41.52668],[-73.15319,41.52663],[-73.15324,41.52648],[-73.15307,41.52644],[-73.15289,41.52645],[-73.15281,41.52649],[-73.15267,41.52654],[-73.15256,41.52654],[-73.15255,41.52669]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.15132,41.52813],[-73.15124,41.528],[-73.15088,41.52803],[-73.15082,41.52796],[-73.15062,41.52806],[-73.15065,41.52811],[-73.15044,41.5282],[-73.15041,41.52826],[-73.15037,41.52829],[-73.15033,41.5283],[-73.15032,41.52835],[-73.15009,41.52841],[-73.15005,41.52832],[-73.1499,41.52836],[-73.14964,41.52844],[-73.14976,41.52857],[-73.14986,41.5286],[-73.14996,41.52861],[-73.15004,41.52857],[-73.15034,41.52845],[-73.15038,41.52838],[-73.15049,41.52834],[-73.15132,41.52813]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.47657,41.51168],[-73.47536,41.51217],[-73.47566,41.51242],[-73.47681,41.51191],[-73.47657,41.51168]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.45967,41.35133],[-73.4595,41.35094],[-73.45947,41.35088],[-73.45942,41.35083],[-73.45936,41.3508],[-73.45932,41.35078],[-73.45926,41.35077],[-73.4592,41.35078],[-73.45916,41.3508],[-73.45912,41.35083],[-73.45898,41.35103],[-73.45887,41.35117],[-73.45912,41.35118],[-73.45937,41.35119],[-73.45967,41.35133]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.46129,41.34859],[-73.46118,41.34854],[-73.46094,41.34844],[-73.46092,41.34848],[-73.46093,41.3485],[-73.46094,41.34854],[-73.46096,41.34857],[-73.46097,41.34861],[-73.46097,41.34865],[-73.46097,41.34867],[-73.46102,41.34874],[-73.46099,41.34889],[-73.46118,41.34893],[-73.46129,41.34859]]]}},{"type":"Feature","properties":{"name":"Short Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.11026,41.16632],[-73.11029,41.16557],[-73.11006,41.1652],[-73.1099,41.16481],[-73.10981,41.16414],[-73.10978,41.16383],[-73.10982,41.16352],[-73.10982,41.16341],[-73.10979,41.16306],[-73.10996,41.16298],[-73.11019,41.16283],[-73.11022,41.16255],[-73.11021,41.16217],[-73.11019,41.16171],[-73.11031,41.1614],[-73.11047,41.16114],[-73.1107,41.16091],[-73.11078,41.16075],[-73.1108,41.16038],[-73.11077,41.15957],[-73.11078,41.15849],[-73.11073,41.15839],[-73.11075,41.15784],[-73.11061,41.15723],[-73.11045,41.15679],[-73.11024,41.15671],[-73.11008,41.15661],[-73.10998,41.15655],[-73.10982,41.15648],[-73.10973,41.15645],[-73.10959,41.15636],[-73.10942,41.15624],[-73.10928,41.15613],[-73.10913,41.15603],[-73.10892,41.1559],[-73.1087,41.15581],[-73.10849,41.15573],[-73.10828,41.1556],[-73.10803,41.1555],[-73.10781,41.15532],[-73.10768,41.15523],[-73.1075,41.15517],[-73.10754,41.15535],[-73.10756,41.15546],[-73.10751,41.15553],[-73.10759,41.15565],[-73.10774,41.15581],[-73.10796,41.15595],[-73.10834,41.15612],[-73.10879,41.15637],[-73.10947,41.15668],[-73.1101,41.15688],[-73.11022,41.15729],[-73.11029,41.15792],[-73.11041,41.15846],[-73.11036,41.15914],[-73.11015,41.15984],[-73.10982,41.16071],[-73.10944,41.16187],[-73.10918,41.16235],[-73.10884,41.1631],[-73.1085,41.16407],[-73.10832,41.16517],[-73.10858,41.16604],[-73.10885,41.16645],[-73.10909,41.16653],[-73.10936,41.16652],[-73.10965,41.16648],[-73.10993,41.1664],[-73.11016,41.16637],[-73.11026,41.16632]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.46716,41.4379],[-73.46702,41.43776],[-73.46693,41.43782],[-73.46706,41.43796],[-73.46716,41.4379]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.62477,41.00898],[-73.62474,41.009],[-73.62472,41.00905],[-73.62474,41.00911],[-73.62477,41.00914],[-73.62482,41.00915],[-73.62485,41.00918],[-73.6249,41.00917],[-73.62494,41.00917],[-73.62499,41.00916],[-73.62504,41.00915],[-73.62507,41.00915],[-73.62511,41.00913],[-73.62514,41.0091],[-73.62516,41.00908],[-73.62519,41.00906],[-73.62525,41.00905],[-73.62531,41.00903],[-73.62534,41.00902],[-73.62539,41.009],[-73.62542,41.00898],[-73.62546,41.00894],[-73.62551,41.00893],[-73.62556,41.00892],[-73.6256,41.0089],[-73.62562,41.00887],[-73.62565,41.00884],[-73.62568,41.00879],[-73.62568,41.00877],[-73.62557,41.00861],[-73.62556,41.00854],[-73.62555,41.00847],[-73.62553,41.00841],[-73.62551,41.00834],[-73.62547,41.00829],[-73.62538,41.00818],[-73.62531,41.00809],[-73.62526,41.00803],[-73.62521,41.00795],[-73.62515,41.00787],[-73.6251,41.00782],[-73.62504,41.00773],[-73.62498,41.00765],[-73.62492,41.00759],[-73.62488,41.00753],[-73.62482,41.00742],[-73.62475,41.00742],[-73.62473,41.00746],[-73.62486,41.00769],[-73.62509,41.00797],[-73.62533,41.00842],[-73.62518,41.00869],[-73.62494,41.00892],[-73.62477,41.00898]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.63314,41.00423],[-73.63308,41.00431],[-73.63292,41.00446],[-73.63278,41.0046],[-73.63273,41.00462],[-73.63269,41.00464],[-73.63262,41.00472],[-73.63256,41.00479],[-73.63246,41.00495],[-73.63238,41.00496],[-73.63237,41.0049],[-73.63198,41.00491],[-73.63198,41.00498],[-73.63191,41.00497],[-73.63128,41.00451],[-73.63114,41.00439],[-73.63104,41.00429],[-73.63097,41.00415],[-73.63114,41.00426],[-73.63146,41.00448],[-73.63208,41.00452],[-73.63289,41.00443],[-73.63314,41.00423]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.21589,41.14823],[-73.21571,41.14866],[-73.21497,41.14981],[-73.21467,41.15023],[-73.2144,41.15055],[-73.214,41.15096],[-73.21331,41.15161],[-73.21244,41.15236],[-73.21126,41.15335],[-73.21016,41.15415],[-73.20783,41.15564],[-73.20661,41.15634],[-73.20515,41.15708],[-73.20521,41.1569],[-73.20863,41.15481],[-73.2111,41.15302],[-73.21318,41.15132],[-73.2151,41.14912],[-73.21589,41.14823]]]}},{"type":"Feature","properties":{"name":"Seaside Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.20387,41.1582],[-73.20305,41.15852],[-73.20179,41.15901],[-73.20174,41.15892],[-73.20153,41.15861],[-73.20151,41.15857],[-73.20356,41.15778],[-73.20387,41.1582]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.44369,41.47831],[-73.4433,41.47849],[-73.44309,41.4786],[-73.44307,41.47862],[-73.44296,41.47877],[-73.44308,41.47882],[-73.44308,41.4788],[-73.44318,41.4787],[-73.44343,41.47855],[-73.44375,41.47839],[-73.44376,41.47839],[-73.44369,41.47831]]]}},{"type":"Feature","properties":{"name":"Cummings Park Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.51665,41.03956],[-73.51666,41.03954],[-73.51667,41.03955],[-73.51666,41.03965],[-73.51684,41.03971],[-73.51707,41.03973],[-73.5175,41.03966],[-73.51791,41.03951],[-73.51822,41.03934],[-73.51834,41.03922],[-73.518,41.03888],[-73.518,41.03885],[-73.51803,41.03885],[-73.51806,41.03886],[-73.51852,41.03931],[-73.51867,41.03948],[-73.51906,41.03936],[-73.51973,41.03907],[-73.52066,41.03846],[-73.52069,41.03845],[-73.52076,41.03876],[-73.52074,41.03879],[-73.52071,41.03879],[-73.52071,41.0389],[-73.52071,41.03896],[-73.52018,41.03917],[-73.51876,41.03971],[-73.51866,41.03969],[-73.51821,41.03986],[-73.51819,41.03996],[-73.51814,41.04001],[-73.51676,41.04008],[-73.51643,41.04003],[-73.5166,41.03966],[-73.51665,41.03956]]]}},{"type":"Feature","properties":{"name":"West Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.52272,41.03847],[-73.52265,41.03869],[-73.52254,41.03882],[-73.52249,41.03901],[-73.5224,41.03902],[-73.52212,41.03884],[-73.52169,41.03847],[-73.52158,41.03838],[-73.52178,41.03822],[-73.52216,41.03791],[-73.52246,41.03762],[-73.52275,41.03711],[-73.52302,41.03679],[-73.52264,41.03643],[-73.52279,41.03641],[-73.52298,41.03638],[-73.52315,41.03635],[-73.52343,41.03641],[-73.52366,41.03653],[-73.52352,41.03692],[-73.52337,41.03723],[-73.52308,41.0372],[-73.52298,41.03731],[-73.52279,41.03818],[-73.52272,41.03847]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.24111,41.13303],[-73.24134,41.13314],[-73.2414,41.13291],[-73.24156,41.13227],[-73.24161,41.13219],[-73.24186,41.13125],[-73.24187,41.1312],[-73.24209,41.1304],[-73.24229,41.12947],[-73.24251,41.12861],[-73.24259,41.12844],[-73.24254,41.12841],[-73.24271,41.12819],[-73.2426,41.12812],[-73.24283,41.12788],[-73.24255,41.12757],[-73.24236,41.12796],[-73.2423,41.12825],[-73.24217,41.12872],[-73.24197,41.12911],[-73.2417,41.12908],[-73.24178,41.12969],[-73.24172,41.13017],[-73.24148,41.13089],[-73.24133,41.13112],[-73.24138,41.13135],[-73.24142,41.13175],[-73.24137,41.13203],[-73.24126,41.13253],[-73.2412,41.1327],[-73.24111,41.13303]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.24036,41.13604],[-73.2405,41.13608],[-73.2401,41.1368],[-73.23994,41.13675],[-73.23958,41.13663],[-73.23998,41.13592],[-73.24036,41.13604]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.26072,41.11882],[-73.26099,41.11901],[-73.25982,41.12001],[-73.25904,41.12078],[-73.25861,41.12099],[-73.25759,41.12182],[-73.25687,41.12243],[-73.25633,41.12274],[-73.25553,41.12337],[-73.25461,41.12397],[-73.25448,41.12415],[-73.2538,41.12453],[-73.25349,41.12475],[-73.25244,41.12523],[-73.25197,41.12548],[-73.25136,41.12571],[-73.25097,41.12582],[-73.24968,41.1263],[-73.24862,41.12672],[-73.24783,41.12699],[-73.24775,41.12696],[-73.24729,41.12718],[-73.24655,41.12745],[-73.24631,41.12751],[-73.24537,41.12777],[-73.24473,41.12773],[-73.24409,41.12791],[-73.24337,41.12794],[-73.24283,41.12788],[-73.24278,41.12772],[-73.24304,41.12773],[-73.24378,41.12772],[-73.24427,41.12761],[-73.2446,41.12747],[-73.24467,41.12757],[-73.24549,41.12755],[-73.24606,41.12746],[-73.24688,41.12719],[-73.24733,41.12697],[-73.24763,41.12679],[-73.24799,41.12676],[-73.24897,41.12647],[-73.24952,41.12627],[-73.25026,41.12587],[-73.25073,41.12552],[-73.2509,41.12569],[-73.25136,41.12563],[-73.25197,41.12534],[-73.25252,41.125],[-73.25349,41.12438],[-73.25374,41.12412],[-73.25518,41.12333],[-73.25577,41.12283],[-73.2565,41.12244],[-73.2573,41.12163],[-73.25815,41.121],[-73.25902,41.12046],[-73.2603,41.11925],[-73.26072,41.11882]]]}},{"type":"Feature","properties":{"name":"Gulf Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.04808,41.21027],[-73.04802,41.21031],[-73.04731,41.21042],[-73.04679,41.2105],[-73.04666,41.21053],[-73.04656,41.21051],[-73.04578,41.21008],[-73.04551,41.2099],[-73.04534,41.20976],[-73.04531,41.20974],[-73.04527,41.20969],[-73.04511,41.20951],[-73.04502,41.20939],[-73.04478,41.20908],[-73.0445,41.20871],[-73.04424,41.20842],[-73.04432,41.20842],[-73.04439,41.20843],[-73.04476,41.20855],[-73.04487,41.20856],[-73.04488,41.20858],[-73.04479,41.2087],[-73.04479,41.20877],[-73.04501,41.20903],[-73.04513,41.20929],[-73.04533,41.20948],[-73.04558,41.20965],[-73.04605,41.20982],[-73.04629,41.20985],[-73.04638,41.20988],[-73.04736,41.21001],[-73.04742,41.21],[-73.0481,41.21005],[-73.04811,41.21008],[-73.04808,41.21027]]]}},{"type":"Feature","properties":{"name":"Walnut Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.07975,41.19432],[-73.07992,41.19453],[-73.07992,41.19457],[-73.07989,41.19462],[-73.07987,41.19464],[-73.07983,41.19465],[-73.07973,41.19469],[-73.07965,41.19469],[-73.07957,41.19471],[-73.07926,41.19488],[-73.07899,41.19506],[-73.07864,41.19529],[-73.07848,41.19541],[-73.07836,41.1955],[-73.0783,41.19555],[-73.07759,41.19578],[-73.07752,41.19583],[-73.07713,41.19596],[-73.0765,41.19616],[-73.07624,41.19626],[-73.07582,41.19643],[-73.07547,41.19658],[-73.07541,41.19662],[-73.07467,41.19686],[-73.07466,41.19686],[-73.07452,41.1969],[-73.07401,41.19706],[-73.07383,41.19676],[-73.07397,41.19671],[-73.0749,41.19645],[-73.07539,41.1963],[-73.07738,41.19546],[-73.07761,41.19531],[-73.07768,41.1953],[-73.07785,41.19529],[-73.07798,41.19526],[-73.0781,41.19521],[-73.07878,41.19486],[-73.07975,41.19432]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.68072,41.1449],[-73.68075,41.145],[-73.68038,41.14523],[-73.68026,41.14527],[-73.68016,41.14516],[-73.67999,41.14509],[-73.68002,41.14504],[-73.6803,41.14495],[-73.68072,41.1449]]]}},{"type":"Feature","properties":{"name":"Silver Sands"},"geometry":{"type":"Polygon","coordinates":[[[-73.06441,41.20007],[-73.0649,41.20032],[-73.06499,41.20023],[-73.06503,41.20013],[-73.0652,41.2],[-73.06543,41.20007],[-73.06551,41.19989],[-73.06527,41.19982],[-73.06604,41.19848],[-73.06617,41.19829],[-73.06635,41.19833],[-73.0664,41.19828],[-73.0662,41.19814],[-73.06593,41.19793],[-73.06565,41.19771],[-73.06532,41.19804],[-73.06519,41.19818],[-73.06514,41.19845],[-73.06507,41.1986],[-73.06477,41.19928],[-73.06441,41.20007]]]}},{"type":"Feature","properties":{"name":"Compo Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.35678,41.10546],[-73.35672,41.10568],[-73.35671,41.10579],[-73.35667,41.10584],[-73.35662,41.10589],[-73.35659,41.10596],[-73.35661,41.10601],[-73.35664,41.10605],[-73.35669,41.10607],[-73.35676,41.10607],[-73.35681,41.10597],[-73.35688,41.10592],[-73.35693,41.10586],[-73.35696,41.10579],[-73.35689,41.10573],[-73.35707,41.10539],[-73.35693,41.10534],[-73.35698,41.10523],[-73.3571,41.10529],[-73.35719,41.10531],[-73.35711,41.10524],[-73.35713,41.10501],[-73.35709,41.10491],[-73.35713,41.10481],[-73.35695,41.10468],[-73.35683,41.10455],[-73.35683,41.10449],[-73.35667,41.1043],[-73.35664,41.10404],[-73.3565,41.10408],[-73.35631,41.1041],[-73.3561,41.10408],[-73.35589,41.10404],[-73.35571,41.10394],[-73.35528,41.10378],[-73.35449,41.10346],[-73.35426,41.10325],[-73.35404,41.10309],[-73.35357,41.10263],[-73.35345,41.10251],[-73.3534,41.10236],[-73.35325,41.10223],[-73.35323,41.1025],[-73.35319,41.1027],[-73.353,41.10308],[-73.35283,41.10343],[-73.35268,41.10374],[-73.35248,41.10406],[-73.3522,41.10453],[-73.35196,41.10488],[-73.35172,41.1052],[-73.35127,41.1057],[-73.35092,41.10606],[-73.35044,41.10644],[-73.3496,41.107],[-73.34925,41.10717],[-73.34896,41.10731],[-73.3488,41.10739],[-73.3483,41.10759],[-73.34777,41.10774],[-73.34737,41.10777],[-73.34719,41.10776],[-73.34711,41.10772],[-73.34703,41.10793],[-73.34697,41.10806],[-73.34705,41.10806],[-73.3472,41.10804],[-73.34726,41.10808],[-73.3475,41.10813],[-73.34755,41.10814],[-73.34758,41.10813],[-73.34765,41.1081],[-73.34772,41.10808],[-73.34774,41.10808],[-73.34795,41.108],[-73.34818,41.10791],[-73.3482,41.1079],[-73.34829,41.10786],[-73.34839,41.10782],[-73.34841,41.10781],[-73.34844,41.10779],[-73.34867,41.10768],[-73.34916,41.10745],[-73.34919,41.10744],[-73.34929,41.10739],[-73.34938,41.10735],[-73.34973,41.10718],[-73.35004,41.10703],[-73.35005,41.10702],[-73.35012,41.10699],[-73.35019,41.10696],[-73.35029,41.1069],[-73.35044,41.10682],[-73.35045,41.10681],[-73.35077,41.10661],[-73.35078,41.10661],[-73.35089,41.10654],[-73.35096,41.1065],[-73.35098,41.10648],[-73.35134,41.10626],[-73.35135,41.10625],[-73.35137,41.10624],[-73.35144,41.10623],[-73.35159,41.10622],[-73.35164,41.10626],[-73.35167,41.10628],[-73.35179,41.10629],[-73.35183,41.1063],[-73.352,41.10633],[-73.35206,41.10632],[-73.35222,41.10624],[-73.35229,41.1062],[-73.3523,41.10618],[-73.35227,41.10618],[-73.35234,41.10603],[-73.35251,41.10573],[-73.35257,41.10558],[-73.35247,41.10549],[-73.35251,41.10548],[-73.35229,41.10539],[-73.35226,41.10537],[-73.35222,41.10534],[-73.35211,41.10527],[-73.3523,41.10512],[-73.35233,41.10509],[-73.35236,41.10507],[-73.35234,41.10505],[-73.35224,41.10499],[-73.35237,41.10487],[-73.35247,41.10494],[-73.35249,41.10495],[-73.35255,41.10488],[-73.35255,41.10488],[-73.35259,41.10484],[-73.3528,41.10481],[-73.35272,41.10475],[-73.35269,41.10475],[-73.35268,41.10475],[-73.35267,41.10474],[-73.35269,41.10472],[-73.35272,41.10471],[-73.35276,41.10467],[-73.35284,41.10443],[-73.35295,41.10405],[-73.35307,41.10374],[-73.35317,41.10352],[-73.35326,41.10336],[-73.35332,41.10329],[-73.35337,41.1033],[-73.35343,41.10332],[-73.35367,41.10339],[-73.3537,41.10333],[-73.35386,41.10339],[-73.35399,41.10343],[-73.35412,41.10351],[-73.35433,41.10362],[-73.35473,41.10384],[-73.35516,41.10406],[-73.35546,41.10417],[-73.35602,41.10436],[-73.35656,41.10449],[-73.35672,41.10462],[-73.3569,41.1048],[-73.35694,41.10478],[-73.35699,41.10479],[-73.35698,41.10482],[-73.35692,41.10486],[-73.35694,41.10493],[-73.35696,41.10504],[-73.35692,41.10515],[-73.35688,41.10523],[-73.35693,41.10525],[-73.35688,41.10532],[-73.35671,41.10525],[-73.35686,41.10541],[-73.35678,41.10546]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.39881,41.08369],[-73.39881,41.08357],[-73.39884,41.08332],[-73.39883,41.08321],[-73.39875,41.08313],[-73.39868,41.08306],[-73.39858,41.08301],[-73.39848,41.08299],[-73.39847,41.08299],[-73.39834,41.08295],[-73.39827,41.08293],[-73.39809,41.08286],[-73.39789,41.08279],[-73.39773,41.0827],[-73.39757,41.08261],[-73.39736,41.08255],[-73.39704,41.08249],[-73.39689,41.08247],[-73.39673,41.08244],[-73.39643,41.08239],[-73.39599,41.08236],[-73.39574,41.08236],[-73.39563,41.08227],[-73.39553,41.0823],[-73.39528,41.08244],[-73.3951,41.08258],[-73.39487,41.08261],[-73.39455,41.08254],[-73.39436,41.08258],[-73.39417,41.0827],[-73.39405,41.08286],[-73.39381,41.08305],[-73.39361,41.08311],[-73.39352,41.08329],[-73.39329,41.08342],[-73.39316,41.08342],[-73.39293,41.08334],[-73.39282,41.08332],[-73.39246,41.08322],[-73.39241,41.08329],[-73.39281,41.08343],[-73.39262,41.08455],[-73.39244,41.0852],[-73.39218,41.08603],[-73.39186,41.08669],[-73.39124,41.08786],[-73.39088,41.0884],[-73.39019,41.08913],[-73.39057,41.08919],[-73.39164,41.08835],[-73.39304,41.08673],[-73.39304,41.08665],[-73.39303,41.08662],[-73.39276,41.08649],[-73.39285,41.08606],[-73.39294,41.08561],[-73.393,41.08524],[-73.3931,41.0846],[-73.3932,41.08397],[-73.39325,41.0837],[-73.39316,41.08353],[-73.39334,41.0835],[-73.39357,41.0834],[-73.3938,41.08322],[-73.39398,41.08313],[-73.39417,41.08304],[-73.39433,41.08296],[-73.39463,41.08286],[-73.39533,41.0827],[-73.39583,41.08264],[-73.39647,41.08264],[-73.39691,41.08271],[-73.39712,41.08278],[-73.39766,41.08298],[-73.3978,41.08315],[-73.39807,41.08329],[-73.39824,41.08332],[-73.3984,41.0833],[-73.39856,41.0833],[-73.39881,41.08369]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.23895,41.13878],[-73.23829,41.13854],[-73.23849,41.13827],[-73.23884,41.1378],[-73.23927,41.13724],[-73.23958,41.13663],[-73.2401,41.1368],[-73.23895,41.13878]]]}},{"type":"Feature","properties":{"name":"Mamanasco Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.52715,41.31752],[-73.52715,41.31759],[-73.52705,41.31764],[-73.52677,41.31752],[-73.52672,41.31745],[-73.52645,41.31725],[-73.52656,41.31718],[-73.52674,41.31731],[-73.52684,41.31726],[-73.52715,41.31752]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.14925,41.52905],[-73.14937,41.52894],[-73.14957,41.52881],[-73.14973,41.52873],[-73.14977,41.52873],[-73.14971,41.52861],[-73.14948,41.52831],[-73.14941,41.52834],[-73.14942,41.5284],[-73.14938,41.52854],[-73.14946,41.52869],[-73.14935,41.52875],[-73.14924,41.52891],[-73.14916,41.52899],[-73.14923,41.52903],[-73.14925,41.52905]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.53216,41.03318],[-73.53223,41.03325],[-73.53249,41.03323],[-73.53287,41.03298],[-73.53294,41.03293],[-73.53303,41.03272],[-73.53296,41.03252],[-73.53268,41.03218],[-73.53253,41.03202],[-73.53235,41.03193],[-73.53233,41.0318],[-73.53231,41.03167],[-73.53224,41.03118],[-73.53177,41.03069],[-73.53156,41.03021],[-73.53115,41.02989],[-73.53064,41.02941],[-73.53068,41.02895],[-73.53055,41.02851],[-73.53055,41.02776],[-73.53051,41.02724],[-73.53037,41.02641],[-73.53054,41.02587],[-73.53056,41.02547],[-73.53041,41.02525],[-73.53043,41.02507],[-73.53051,41.025],[-73.53042,41.02479],[-73.53046,41.02461],[-73.53047,41.02455],[-73.53067,41.02439],[-73.53068,41.02435],[-73.53071,41.02405],[-73.53095,41.02385],[-73.53124,41.02346],[-73.5313,41.02291],[-73.53144,41.02254],[-73.53123,41.02215],[-73.53117,41.02182],[-73.53099,41.02122],[-73.53088,41.02103],[-73.53079,41.02065],[-73.53069,41.02022],[-73.53046,41.01982],[-73.53037,41.01966],[-73.53039,41.01907],[-73.53013,41.01859],[-73.53015,41.01808],[-73.53002,41.01764],[-73.53015,41.01716],[-73.52994,41.01713],[-73.52989,41.01726],[-73.52983,41.0174],[-73.52979,41.01763],[-73.52983,41.01786],[-73.52994,41.01808],[-73.52981,41.01808],[-73.5298,41.01823],[-73.52994,41.01848],[-73.52984,41.01862],[-73.52986,41.01889],[-73.52998,41.01908],[-73.52997,41.01917],[-73.53006,41.01936],[-73.53012,41.01962],[-73.53032,41.02029],[-73.53043,41.02027],[-73.53055,41.02085],[-73.53059,41.02098],[-73.53067,41.0212],[-73.53076,41.0215],[-73.53078,41.02156],[-73.53087,41.02181],[-73.5309,41.02188],[-73.53091,41.0219],[-73.53081,41.02195],[-73.53077,41.0221],[-73.53074,41.02219],[-73.53092,41.02243],[-73.53093,41.02257],[-73.53084,41.02266],[-73.53087,41.02278],[-73.53092,41.02277],[-73.53091,41.02286],[-73.53077,41.02356],[-73.53068,41.02358],[-73.53028,41.02367],[-73.53022,41.0239],[-73.53027,41.02425],[-73.53035,41.02443],[-73.52992,41.02456],[-73.52998,41.0247],[-73.53003,41.0248],[-73.53008,41.02511],[-73.53013,41.02545],[-73.53013,41.02553],[-73.53011,41.02582],[-73.53007,41.02638],[-73.53019,41.02721],[-73.53019,41.02724],[-73.53019,41.02729],[-73.53022,41.02765],[-73.53023,41.02774],[-73.53023,41.0278],[-73.53025,41.02806],[-73.53026,41.02812],[-73.53027,41.02825],[-73.53028,41.02835],[-73.53031,41.02876],[-73.53031,41.02884],[-73.53029,41.02901],[-73.53025,41.02923],[-73.53025,41.02958],[-73.53045,41.02958],[-73.53061,41.02979],[-73.53058,41.02988],[-73.53076,41.03006],[-73.53118,41.0303],[-73.53124,41.03036],[-73.53144,41.03059],[-73.53174,41.03105],[-73.53189,41.03128],[-73.5319,41.03129],[-73.53186,41.0313],[-73.53196,41.03152],[-73.53202,41.03151],[-73.5321,41.03172],[-73.5321,41.03172],[-73.53244,41.03214],[-73.53254,41.03212],[-73.5327,41.03244],[-73.53278,41.0325],[-73.53278,41.03258],[-73.53278,41.0327],[-73.53267,41.03275],[-73.53258,41.03292],[-73.53253,41.03301],[-73.53231,41.03297],[-73.53204,41.03312],[-73.53216,41.03318]]]}},{"type":"Feature","properties":{"name":"Hawthorne Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.65684,40.98753],[-73.6569,40.9877],[-73.65689,40.98791],[-73.65691,40.98802],[-73.65702,40.98823],[-73.65703,40.98834],[-73.65685,40.98867],[-73.65669,40.9889],[-73.65663,40.98894],[-73.65658,40.98889],[-73.65652,40.98883],[-73.65643,40.98879],[-73.65634,40.98882],[-73.65617,40.98896],[-73.65592,40.98905],[-73.65583,40.98907],[-73.65583,40.98912],[-73.65565,40.98911],[-73.65559,40.98905],[-73.65561,40.98893],[-73.65558,40.98882],[-73.65576,40.98883],[-73.65621,40.98845],[-73.65662,40.98793],[-73.65684,40.98753]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.18686,41.24315],[-73.18684,41.24311],[-73.18674,41.24307],[-73.18667,41.24304],[-73.18656,41.24304],[-73.18633,41.2431],[-73.18626,41.24316],[-73.18621,41.24326],[-73.18619,41.24336],[-73.18619,41.24341],[-73.1862,41.24344],[-73.18632,41.24333],[-73.18642,41.24328],[-73.18654,41.24322],[-73.18666,41.24319],[-73.18686,41.24315]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.17416,41.25121],[-73.1738,41.25104],[-73.17375,41.2511],[-73.17368,41.25119],[-73.17364,41.25134],[-73.17361,41.25148],[-73.17373,41.25153],[-73.17379,41.25148],[-73.17398,41.25131],[-73.17416,41.25121]]]}},{"type":"Feature","properties":{"name":"Burying Hill Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.31727,41.1164],[-73.31726,41.11636],[-73.31727,41.11635],[-73.31789,41.11617],[-73.31813,41.11608],[-73.31832,41.11601],[-73.31851,41.11593],[-73.31874,41.11583],[-73.31912,41.11558],[-73.31945,41.11533],[-73.31948,41.11535],[-73.31948,41.11549],[-73.31946,41.1156],[-73.31948,41.11581],[-73.31942,41.11591],[-73.3194,41.11599],[-73.31935,41.11605],[-73.31927,41.11609],[-73.31929,41.11603],[-73.31941,41.11575],[-73.31933,41.11572],[-73.31909,41.11571],[-73.31901,41.1159],[-73.31885,41.11594],[-73.31873,41.11594],[-73.31872,41.11593],[-73.31818,41.11612],[-73.31727,41.1164]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.36477,41.10628],[-73.36486,41.10635],[-73.36488,41.10641],[-73.36486,41.10648],[-73.3648,41.10666],[-73.36472,41.10687],[-73.36468,41.10692],[-73.36459,41.107],[-73.36455,41.10704],[-73.36445,41.10708],[-73.36435,41.10708],[-73.36441,41.10711],[-73.36447,41.10712],[-73.36455,41.10709],[-73.36463,41.10705],[-73.36499,41.10664],[-73.36504,41.10653],[-73.365,41.10644],[-73.36491,41.10634],[-73.36477,41.10628]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.36243,41.10655],[-73.36241,41.10656],[-73.3622,41.10657],[-73.36218,41.10657],[-73.36218,41.10658],[-73.36207,41.10656],[-73.36206,41.10656],[-73.3619,41.10651],[-73.36191,41.10648],[-73.36206,41.1065],[-73.3622,41.10649],[-73.3622,41.10651],[-73.36243,41.10648],[-73.36243,41.10655]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.36063,41.1063],[-73.3608,41.10631],[-73.361,41.10631],[-73.36121,41.10633],[-73.3613,41.10635],[-73.36123,41.10632],[-73.36103,41.10628],[-73.36081,41.10627],[-73.36063,41.10627],[-73.36063,41.1063]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.3658,41.08647],[-73.366,41.08658],[-73.36649,41.08685],[-73.36673,41.08695],[-73.36718,41.08707],[-73.36738,41.08714],[-73.36768,41.08739],[-73.36799,41.08764],[-73.36831,41.08788],[-73.36812,41.08766],[-73.36768,41.08735],[-73.36734,41.08705],[-73.36698,41.08676],[-73.36665,41.08664],[-73.36637,41.08659],[-73.36597,41.08653],[-73.3658,41.08647]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.36651,41.09926],[-73.36651,41.09932],[-73.36647,41.09934],[-73.3665,41.09939],[-73.36659,41.09947],[-73.36664,41.09945],[-73.36676,41.09949],[-73.36678,41.09959],[-73.36682,41.09968],[-73.36687,41.09975],[-73.3669,41.09979],[-73.36696,41.0999],[-73.36707,41.10001],[-73.36721,41.10016],[-73.36731,41.10025],[-73.36738,41.10021],[-73.36744,41.10018],[-73.36752,41.10017],[-73.3677,41.10022],[-73.36787,41.10029],[-73.36795,41.10035],[-73.36796,41.10036],[-73.368,41.10033],[-73.36801,41.10034],[-73.36823,41.1005],[-73.36829,41.10048],[-73.36833,41.10044],[-73.36836,41.10041],[-73.36841,41.10036],[-73.36845,41.10031],[-73.36845,41.10022],[-73.36841,41.10014],[-73.36835,41.1001],[-73.36835,41.10005],[-73.36833,41.10003],[-73.36832,41.09997],[-73.36817,41.09984],[-73.36804,41.09975],[-73.36787,41.09962],[-73.36767,41.09949],[-73.36769,41.09948],[-73.36772,41.09943],[-73.3682,41.09975],[-73.36845,41.10004],[-73.36868,41.10019],[-73.36874,41.10037],[-73.3687,41.10054],[-73.36863,41.10062],[-73.36856,41.10057],[-73.3684,41.10055],[-73.36819,41.10066],[-73.36811,41.10058],[-73.36768,41.1003],[-73.36762,41.10029],[-73.36744,41.10029],[-73.36723,41.10038],[-73.36719,41.10035],[-73.36717,41.10021],[-73.36694,41.09995],[-73.36675,41.0999],[-73.3666,41.09991],[-73.36655,41.09968],[-73.36643,41.09948],[-73.36635,41.09944],[-73.36587,41.09942],[-73.36587,41.09938],[-73.36591,41.09923],[-73.36593,41.09841],[-73.3659,41.09759],[-73.36588,41.09749],[-73.36588,41.09746],[-73.36608,41.09744],[-73.36626,41.09741],[-73.36674,41.09741],[-73.36674,41.09745],[-73.36674,41.09748],[-73.36623,41.0975],[-73.36623,41.09759],[-73.3662,41.09768],[-73.3662,41.09781],[-73.36621,41.09782],[-73.36621,41.09782],[-73.36621,41.09796],[-73.36637,41.09797],[-73.36637,41.09802],[-73.36635,41.09803],[-73.36606,41.09803],[-73.36605,41.09853],[-73.36608,41.09854],[-73.36609,41.09861],[-73.36611,41.0987],[-73.36612,41.09876],[-73.3661,41.09887],[-73.3661,41.0989],[-73.36613,41.09898],[-73.36613,41.0992],[-73.36622,41.0992],[-73.36621,41.09926],[-73.36651,41.09926]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.36831,41.09581],[-73.36844,41.09592],[-73.36855,41.09593],[-73.36851,41.09612],[-73.36858,41.09619],[-73.36861,41.09626],[-73.36866,41.09629],[-73.36872,41.09631],[-73.36878,41.09631],[-73.36875,41.09636],[-73.3686,41.09637],[-73.36853,41.09635],[-73.36848,41.09641],[-73.36827,41.09645],[-73.36826,41.09655],[-73.36825,41.09662],[-73.36821,41.09677],[-73.36817,41.0969],[-73.36811,41.09703],[-73.36804,41.09715],[-73.36794,41.09727],[-73.36787,41.09733],[-73.36778,41.09747],[-73.36776,41.09749],[-73.36764,41.09749],[-73.36762,41.09748],[-73.36734,41.09748],[-73.36742,41.09744],[-73.3673,41.09741],[-73.36764,41.09705],[-73.36781,41.09669],[-73.36791,41.09629],[-73.36799,41.096],[-73.36805,41.09568],[-73.36826,41.0958],[-73.36831,41.09581]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.3715,41.09533],[-73.37157,41.0955],[-73.37166,41.09563],[-73.37162,41.09576],[-73.3716,41.09576],[-73.37149,41.09575],[-73.37146,41.09575],[-73.37145,41.09575],[-73.37125,41.09575],[-73.37125,41.09576],[-73.37124,41.09576],[-73.37122,41.09576],[-73.37096,41.09578],[-73.3707,41.09579],[-73.37064,41.09579],[-73.3704,41.09582],[-73.37059,41.09577],[-73.37067,41.09573],[-73.37082,41.09575],[-73.37092,41.09575],[-73.37102,41.09571],[-73.37115,41.09564],[-73.37141,41.09542],[-73.3715,41.09533]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.37241,41.0957],[-73.37196,41.09569],[-73.37171,41.09565],[-73.37166,41.09554],[-73.37182,41.09558],[-73.37207,41.09561],[-73.37243,41.09562],[-73.37241,41.09565],[-73.37241,41.0957]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.37349,41.09635],[-73.37349,41.0963],[-73.3735,41.0961],[-73.37338,41.09608],[-73.37323,41.096],[-73.37317,41.09591],[-73.37318,41.09566],[-73.37318,41.09561],[-73.37299,41.09569],[-73.37271,41.09573],[-73.37241,41.0957],[-73.3724,41.09574],[-73.3724,41.09577],[-73.3724,41.09594],[-73.37259,41.09597],[-73.3726,41.09596],[-73.37283,41.09598],[-73.37291,41.09601],[-73.37291,41.09602],[-73.37296,41.09604],[-73.37295,41.09602],[-73.37304,41.09604],[-73.37309,41.09603],[-73.37314,41.09598],[-73.37314,41.09609],[-73.37325,41.09613],[-73.37334,41.09616],[-73.3734,41.09623],[-73.37346,41.09631],[-73.37349,41.09635]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.07006,41.51725],[-73.07011,41.5173],[-73.07011,41.51733],[-73.07011,41.51737],[-73.07008,41.51741],[-73.07003,41.51744],[-73.06996,41.51746],[-73.06987,41.51747],[-73.06978,41.51747],[-73.06974,41.51747],[-73.06972,41.51747],[-73.06962,41.51746],[-73.06954,41.51746],[-73.06949,41.51744],[-73.06944,41.51742],[-73.06942,41.5174],[-73.0694,41.51739],[-73.06919,41.5174],[-73.06901,41.51739],[-73.06893,41.51743],[-73.06884,41.51745],[-73.06873,41.51747],[-73.06864,41.51747],[-73.06857,41.51746],[-73.06847,41.51746],[-73.06839,41.51745],[-73.06831,41.51745],[-73.0682,41.51744],[-73.06808,41.51739],[-73.068,41.51732],[-73.06802,41.51726],[-73.06816,41.51718],[-73.06823,41.51719],[-73.0684,41.51719],[-73.06854,41.5172],[-73.06868,41.51717],[-73.06885,41.51717],[-73.06895,41.51719],[-73.06903,41.51719],[-73.06909,41.51719],[-73.06934,41.51722],[-73.06953,41.51723],[-73.06972,41.51725],[-73.06988,41.51727],[-73.06997,41.51724],[-73.07002,41.51723],[-73.07006,41.51725]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.42276,41.06749],[-73.42286,41.06747],[-73.42297,41.06757],[-73.42292,41.06771],[-73.42282,41.06786],[-73.42284,41.06798],[-73.42299,41.06809],[-73.42347,41.0683],[-73.42362,41.06835],[-73.42383,41.06837],[-73.42404,41.06834],[-73.42412,41.06832],[-73.42384,41.06882],[-73.42375,41.0687],[-73.42354,41.06847],[-73.42333,41.06835],[-73.42272,41.06808],[-73.42244,41.06792],[-73.42235,41.06786],[-73.42217,41.068],[-73.42168,41.06804],[-73.42125,41.06805],[-73.42073,41.06792],[-73.42039,41.06774],[-73.42022,41.06758],[-73.42025,41.06738],[-73.42035,41.06712],[-73.4205,41.06695],[-73.42061,41.06687],[-73.4206,41.06703],[-73.42056,41.06717],[-73.42047,41.06734],[-73.42036,41.06751],[-73.42041,41.06761],[-73.42072,41.06782],[-73.42129,41.06794],[-73.42189,41.06793],[-73.42224,41.06783],[-73.42242,41.06772],[-73.42256,41.0676],[-73.42269,41.06751],[-73.42276,41.06749]]]}},{"type":"Feature","properties":{"name":"Pleasure Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.17204,41.15889],[-73.17341,41.15832],[-73.17416,41.158],[-73.1733,41.15794],[-73.17197,41.15784],[-73.17049,41.15747],[-73.16849,41.15687],[-73.16511,41.15613],[-73.16418,41.15792],[-73.1641,41.15816],[-73.16463,41.15826],[-73.16577,41.15847],[-73.16736,41.15867],[-73.16885,41.15896],[-73.16978,41.1591],[-73.16998,41.1593],[-73.17006,41.15943],[-73.17046,41.15938],[-73.17071,41.15931],[-73.17138,41.15946],[-73.17181,41.15911],[-73.17204,41.15889]]]}},{"type":"Feature","properties":{"name":"Alvord Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.32086,41.1156],[-73.32098,41.11556],[-73.32102,41.11557],[-73.32104,41.11559],[-73.32105,41.11562],[-73.32112,41.11559],[-73.3212,41.11559],[-73.32119,41.11557],[-73.32121,41.11555],[-73.32124,41.11555],[-73.32136,41.11553],[-73.32144,41.11554],[-73.32144,41.1155],[-73.32147,41.11547],[-73.32154,41.11544],[-73.32163,41.11541],[-73.32176,41.11537],[-73.32187,41.11534],[-73.32193,41.11534],[-73.32196,41.11531],[-73.32198,41.1153],[-73.32206,41.11527],[-73.32211,41.11528],[-73.32216,41.11525],[-73.32226,41.11524],[-73.32235,41.11518],[-73.32246,41.11514],[-73.32252,41.11508],[-73.3226,41.11504],[-73.32276,41.11497],[-73.32288,41.11493],[-73.32291,41.11492],[-73.32295,41.11489],[-73.32301,41.11491],[-73.32307,41.11492],[-73.32323,41.11484],[-73.32345,41.11474],[-73.32362,41.11466],[-73.32388,41.11458],[-73.32398,41.11452],[-73.32418,41.11442],[-73.32433,41.11435],[-73.32447,41.11425],[-73.32487,41.11405],[-73.32492,41.11408],[-73.32493,41.11413],[-73.32492,41.11419],[-73.32506,41.11408],[-73.32507,41.114],[-73.3251,41.11392],[-73.32514,41.11387],[-73.3252,41.11383],[-73.32527,41.11381],[-73.32535,41.11381],[-73.32538,41.11378],[-73.32544,41.11375],[-73.32575,41.1137],[-73.32579,41.11371],[-73.32623,41.11347],[-73.32662,41.1132],[-73.32693,41.11299],[-73.32742,41.11269],[-73.32759,41.1126],[-73.32782,41.11249],[-73.32799,41.11241],[-73.32801,41.11235],[-73.32805,41.11231],[-73.32813,41.11226],[-73.32821,41.11223],[-73.32829,41.11219],[-73.32841,41.11217],[-73.3285,41.11214],[-73.32857,41.11215],[-73.3286,41.11211],[-73.32859,41.11207],[-73.3285,41.11207],[-73.32846,41.112],[-73.32848,41.11197],[-73.32856,41.11189],[-73.32862,41.11185],[-73.32858,41.11182],[-73.3286,41.11178],[-73.32864,41.11175],[-73.32869,41.11174],[-73.32875,41.11176],[-73.32878,41.11169],[-73.32883,41.11163],[-73.32893,41.1116],[-73.32897,41.11155],[-73.32905,41.11152],[-73.32921,41.11152],[-73.32927,41.11153],[-73.32929,41.11149],[-73.32923,41.11147],[-73.3292,41.11144],[-73.32917,41.11139],[-73.32919,41.11135],[-73.32924,41.11129],[-73.32934,41.11121],[-73.32945,41.11113],[-73.32952,41.11109],[-73.32956,41.11109],[-73.3296,41.11105],[-73.32958,41.11101],[-73.32961,41.11094],[-73.32966,41.11086],[-73.3297,41.11082],[-73.32975,41.1108],[-73.3298,41.1108],[-73.3298,41.11076],[-73.32982,41.11072],[-73.32987,41.11065],[-73.32984,41.11063],[-73.32982,41.1106],[-73.32983,41.11054],[-73.32987,41.11038],[-73.32946,41.11064],[-73.32877,41.11113],[-73.32836,41.1114],[-73.32794,41.11168],[-73.32768,41.11187],[-73.32746,41.11208],[-73.32705,41.11235],[-73.32679,41.11252],[-73.3263,41.11285],[-73.32596,41.11307],[-73.32566,41.11325],[-73.32547,41.1134],[-73.32497,41.1137],[-73.32448,41.11395],[-73.32409,41.11418],[-73.32341,41.11453],[-73.32284,41.11475],[-73.32209,41.11504],[-73.32165,41.11515],[-73.32127,41.11524],[-73.32094,41.11534],[-73.32066,41.11539],[-73.32029,41.11539],[-73.3202,41.11536],[-73.32007,41.11574],[-73.32026,41.11572],[-73.32033,41.11575],[-73.32037,41.11572],[-73.32047,41.11572],[-73.32055,41.11566],[-73.32065,41.11562],[-73.32086,41.1156]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.3347,41.11196],[-73.3347,41.11184],[-73.3347,41.11168],[-73.33473,41.11177],[-73.33482,41.11188],[-73.33511,41.11197],[-73.33552,41.11199],[-73.33594,41.11195],[-73.33694,41.11172],[-73.33778,41.11146],[-73.3378,41.11164],[-73.33782,41.11172],[-73.33787,41.11182],[-73.33792,41.11197],[-73.33782,41.11194],[-73.3377,41.11195],[-73.33741,41.11199],[-73.33708,41.11203],[-73.3364,41.11215],[-73.33614,41.11218],[-73.33567,41.11223],[-73.33559,41.11225],[-73.33553,41.11227],[-73.33549,41.1123],[-73.33543,41.11235],[-73.33536,41.11242],[-73.3353,41.1125],[-73.33527,41.11244],[-73.3352,41.11241],[-73.33513,41.11242],[-73.33518,41.11233],[-73.33519,41.11227],[-73.33516,41.11223],[-73.3352,41.11218],[-73.33518,41.11213],[-73.33511,41.11211],[-73.33493,41.11209],[-73.33483,41.11207],[-73.33475,41.11203],[-73.3347,41.11196]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.33453,41.11137],[-73.33456,41.11142],[-73.33457,41.11148],[-73.33457,41.11158],[-73.33459,41.11194],[-73.33406,41.11183],[-73.33387,41.11182],[-73.33378,41.11177],[-73.33364,41.1117],[-73.33347,41.11168],[-73.33323,41.11156],[-73.3337,41.11158],[-73.33419,41.11148],[-73.33453,41.11137]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.45762,41.49261],[-73.45811,41.49237],[-73.45819,41.49197],[-73.45797,41.49221],[-73.45774,41.49238],[-73.45757,41.4925],[-73.45762,41.49261]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.43776,41.05712],[-73.43766,41.05698],[-73.43761,41.05702],[-73.43692,41.0571],[-73.43635,41.05706],[-73.43561,41.0569],[-73.43548,41.05705],[-73.43587,41.05717],[-73.4363,41.05725],[-73.43666,41.05727],[-73.43735,41.05722],[-73.43764,41.05718],[-73.43776,41.05712]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.44007,41.05635],[-73.43999,41.0563],[-73.43992,41.0562],[-73.43957,41.05632],[-73.43917,41.05632],[-73.43892,41.05624],[-73.43895,41.05646],[-73.43957,41.05657],[-73.43974,41.05655],[-73.43984,41.05652],[-73.43989,41.0565],[-73.44007,41.05635]]]}},{"type":"Feature","properties":{"name":"Weeburn Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.44541,41.05836],[-73.4455,41.05817],[-73.44502,41.05808],[-73.44455,41.05788],[-73.44441,41.05792],[-73.44432,41.0579],[-73.44425,41.05786],[-73.44419,41.05758],[-73.4438,41.05764],[-73.44276,41.05751],[-73.44218,41.05734],[-73.44211,41.0577],[-73.44406,41.05793],[-73.44416,41.05791],[-73.44421,41.05793],[-73.44424,41.05797],[-73.44448,41.05818],[-73.44514,41.05836],[-73.44524,41.05839],[-73.44532,41.05838],[-73.44541,41.05836]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.44078,41.056],[-73.44073,41.05605],[-73.44069,41.05609],[-73.44028,41.05624],[-73.44034,41.05611],[-73.44031,41.05604],[-73.44036,41.05603],[-73.44061,41.0558],[-73.44078,41.056]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.42621,41.06597],[-73.42616,41.0659],[-73.42603,41.06595],[-73.4254,41.06597],[-73.42536,41.0661],[-73.42552,41.06612],[-73.42566,41.06613],[-73.42578,41.06613],[-73.42591,41.06613],[-73.42601,41.06611],[-73.42612,41.06606],[-73.42621,41.06597]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.21094,41.53519],[-73.21075,41.53521],[-73.21074,41.53529],[-73.21079,41.53546],[-73.21089,41.53561],[-73.21109,41.53581],[-73.21121,41.53593],[-73.21136,41.53601],[-73.21156,41.53612],[-73.21173,41.53621],[-73.21191,41.53623],[-73.21209,41.53605],[-73.21182,41.53588],[-73.21169,41.53579],[-73.21145,41.53564],[-73.21125,41.53555],[-73.21116,41.53549],[-73.2111,41.53542],[-73.21098,41.53527],[-73.21094,41.53519]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.20912,41.22154],[-73.20911,41.22163],[-73.2089,41.22192],[-73.20886,41.222],[-73.20882,41.22201],[-73.20857,41.22209],[-73.20852,41.22209],[-73.20884,41.22179],[-73.209,41.22164],[-73.20904,41.22154],[-73.20912,41.22154]]]}},{"type":"Feature","properties":{"name":"Jackson Cove Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.19058,41.41121],[-73.19047,41.41136],[-73.18979,41.41112],[-73.18985,41.41103],[-73.18969,41.41098],[-73.18977,41.41093],[-73.18989,41.41077],[-73.18993,41.41072],[-73.18997,41.41076],[-73.19002,41.41079],[-73.1901,41.41083],[-73.1902,41.41087],[-73.19027,41.41088],[-73.19042,41.41091],[-73.19054,41.41089],[-73.19056,41.4109],[-73.19055,41.41093],[-73.19056,41.41103],[-73.1906,41.41108],[-73.19058,41.41121]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.23319,41.1441],[-73.23301,41.14391],[-73.23298,41.14386],[-73.23328,41.14394],[-73.23341,41.14392],[-73.23406,41.14385],[-73.23423,41.14387],[-73.23447,41.144],[-73.23458,41.14409],[-73.23466,41.14422],[-73.23472,41.14436],[-73.23482,41.14442],[-73.23499,41.1445],[-73.23498,41.14456],[-73.2349,41.14464],[-73.23478,41.14469],[-73.23465,41.14466],[-73.23402,41.1445],[-73.23377,41.14452],[-73.23376,41.14447],[-73.23323,41.14438],[-73.23324,41.14431],[-73.23329,41.14421],[-73.23337,41.14419],[-73.23319,41.1441]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.18331,41.1611],[-73.18434,41.1602],[-73.18479,41.15947],[-73.18449,41.15915],[-73.18282,41.15856],[-73.18301,41.15828],[-73.1832,41.1583],[-73.18554,41.1594],[-73.18581,41.15963],[-73.18651,41.15986],[-73.18654,41.16007],[-73.18653,41.16016],[-73.18601,41.16053],[-73.18553,41.16076],[-73.18531,41.16086],[-73.1851,41.16115],[-73.185,41.16125],[-73.18489,41.16129],[-73.18481,41.16128],[-73.18473,41.16131],[-73.18468,41.16135],[-73.18331,41.1611]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.18283,41.16559],[-73.18224,41.16572],[-73.18173,41.16486],[-73.18087,41.16325],[-73.1806,41.16231],[-73.18273,41.16194],[-73.18331,41.1611],[-73.18468,41.16135],[-73.18471,41.16152],[-73.18475,41.16163],[-73.18463,41.16179],[-73.18453,41.16239],[-73.18462,41.16356],[-73.18472,41.16395],[-73.18476,41.16428],[-73.18477,41.16441],[-73.18476,41.16466],[-73.1847,41.1648],[-73.18462,41.16489],[-73.18451,41.16502],[-73.18442,41.165],[-73.18418,41.16521],[-73.18398,41.16524],[-73.1838,41.16532],[-73.18283,41.16559]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.21633,41.14844],[-73.21601,41.14845],[-73.21588,41.14835],[-73.21602,41.1482],[-73.21633,41.14844]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.20178,41.41261],[-73.20181,41.41258],[-73.20182,41.41254],[-73.20177,41.41253],[-73.20171,41.41254],[-73.20178,41.41261]]]}},{"type":"Feature","properties":{"name":"Tonetta Lake Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.61255,41.42085],[-73.6127,41.42079],[-73.61268,41.42072],[-73.61267,41.42064],[-73.61272,41.42057],[-73.61265,41.42048],[-73.61256,41.42041],[-73.61247,41.42033],[-73.61235,41.42019],[-73.61236,41.42014],[-73.61238,41.4201],[-73.6124,41.42004],[-73.61238,41.42001],[-73.61228,41.42001],[-73.61208,41.42011],[-73.61207,41.42012],[-73.61209,41.42014],[-73.61211,41.42014],[-73.61213,41.42015],[-73.61215,41.4202],[-73.61227,41.42036],[-73.61228,41.42041],[-73.61227,41.42045],[-73.61228,41.4205],[-73.61238,41.42065],[-73.61243,41.42074],[-73.61247,41.42081],[-73.6125,41.42083],[-73.61255,41.42085]]]}},{"type":"Feature","properties":{"name":"Commodore Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.48714,41.0447],[-73.4873,41.04469],[-73.48725,41.04442],[-73.48708,41.0445],[-73.48697,41.04453],[-73.48708,41.04464],[-73.48714,41.0447]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.10794,41.41578],[-73.10852,41.41586],[-73.10854,41.41561],[-73.10798,41.41555],[-73.10794,41.41578]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.25617,41.21464],[-73.25619,41.21472],[-73.25606,41.21474],[-73.25602,41.21473],[-73.25602,41.21467],[-73.25607,41.21467],[-73.25613,41.21466],[-73.25617,41.21464]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.25609,41.21325],[-73.25606,41.21322],[-73.25601,41.2132],[-73.25599,41.21319],[-73.25595,41.21321],[-73.25594,41.21325],[-73.25594,41.21327],[-73.25599,41.21329],[-73.256,41.2133],[-73.25609,41.21325]]]}},{"type":"Feature","properties":{"name":"Bayview Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.03746,41.20381],[-73.03782,41.20402],[-73.03778,41.20407],[-73.03776,41.20414],[-73.03776,41.2042],[-73.03779,41.20424],[-73.0376,41.20427],[-73.03752,41.20437],[-73.03736,41.20449],[-73.03727,41.20453],[-73.03704,41.20457],[-73.03675,41.20481],[-73.0364,41.20501],[-73.03654,41.20517],[-73.03639,41.20525],[-73.03629,41.20513],[-73.0362,41.20518],[-73.03624,41.20523],[-73.03583,41.20542],[-73.03585,41.20547],[-73.03505,41.20593],[-73.0345,41.20623],[-73.034,41.20645],[-73.0336,41.20662],[-73.03379,41.20688],[-73.03359,41.20697],[-73.03376,41.20722],[-73.03317,41.20732],[-73.03209,41.20754],[-73.03127,41.20772],[-73.03123,41.20731],[-73.03063,41.20737],[-73.03043,41.20746],[-73.02968,41.20756],[-73.02966,41.20731],[-73.03044,41.20709],[-73.03159,41.20701],[-73.03213,41.20689],[-73.03328,41.20652],[-73.03431,41.20606],[-73.03532,41.20555],[-73.03624,41.20498],[-73.03689,41.20444],[-73.03722,41.20413],[-73.03746,41.20381]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.07377,41.19678],[-73.07383,41.19676],[-73.07401,41.19706],[-73.07367,41.19722],[-73.07329,41.19743],[-73.07304,41.19749],[-73.0729,41.19752],[-73.07269,41.19755],[-73.0727,41.19764],[-73.07239,41.19771],[-73.07207,41.19775],[-73.07182,41.19773],[-73.07154,41.19769],[-73.07121,41.19766],[-73.0708,41.19756],[-73.07055,41.19744],[-73.07036,41.19742],[-73.07016,41.19749],[-73.06992,41.19755],[-73.06984,41.19759],[-73.06983,41.19769],[-73.06978,41.19772],[-73.06951,41.1977],[-73.06949,41.19777],[-73.0694,41.19781],[-73.06933,41.19779],[-73.06926,41.19768],[-73.06917,41.1976],[-73.06898,41.19756],[-73.06882,41.19755],[-73.06875,41.19743],[-73.06872,41.19736],[-73.06941,41.19729],[-73.06994,41.19717],[-73.07062,41.19693],[-73.07093,41.19722],[-73.07125,41.19739],[-73.07169,41.19741],[-73.07222,41.1973],[-73.0733,41.19694],[-73.07377,41.19678]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.06872,41.19736],[-73.06875,41.19743],[-73.06882,41.19755],[-73.06869,41.19766],[-73.06845,41.19779],[-73.06815,41.19779],[-73.068,41.19776],[-73.06784,41.19782],[-73.06765,41.19785],[-73.06755,41.19789],[-73.06752,41.19796],[-73.06743,41.19801],[-73.06735,41.19815],[-73.0671,41.19823],[-73.06686,41.19819],[-73.06677,41.19817],[-73.06672,41.19819],[-73.06671,41.1983],[-73.06657,41.19836],[-73.0665,41.19845],[-73.06635,41.19833],[-73.0664,41.19828],[-73.0662,41.19814],[-73.06593,41.19793],[-73.06658,41.19782],[-73.06745,41.19758],[-73.06832,41.19745],[-73.06872,41.19736]]]}},{"type":"Feature","properties":{"name":"Fort Trumbull Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.06136,41.20559],[-73.06092,41.20581],[-73.06069,41.20612],[-73.06051,41.20622],[-73.06043,41.20623],[-73.06037,41.20631],[-73.06039,41.20633],[-73.06029,41.20639],[-73.05968,41.20668],[-73.05959,41.20669],[-73.05907,41.20706],[-73.05826,41.20754],[-73.05771,41.20789],[-73.05764,41.20783],[-73.05719,41.20815],[-73.05722,41.20818],[-73.05713,41.20824],[-73.05704,41.20817],[-73.05688,41.20824],[-73.05696,41.20832],[-73.05651,41.20858],[-73.05638,41.20848],[-73.05565,41.20885],[-73.05562,41.20883],[-73.05518,41.209],[-73.05512,41.2089],[-73.05572,41.20855],[-73.05668,41.20805],[-73.0576,41.2075],[-73.05861,41.20682],[-73.05966,41.20599],[-73.0606,41.20516],[-73.06136,41.20559]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.05183,41.21018],[-73.05185,41.21026],[-73.05202,41.21024],[-73.05248,41.21008],[-73.05316,41.20981],[-73.05344,41.20971],[-73.0536,41.20961],[-73.05439,41.20931],[-73.05435,41.20923],[-73.05426,41.20927],[-73.05326,41.20963],[-73.0522,41.21007],[-73.05183,41.21018]]]}},{"type":"Feature","properties":{"name":"Silver Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.06136,41.20559],[-73.0606,41.20516],[-73.06092,41.20488],[-73.06172,41.20411],[-73.06254,41.20327],[-73.06334,41.20211],[-73.06415,41.20068],[-73.06438,41.20013],[-73.0648,41.20033],[-73.0646,41.20059],[-73.06436,41.20096],[-73.06456,41.20107],[-73.06438,41.20137],[-73.06415,41.20127],[-73.0639,41.2017],[-73.06369,41.2021],[-73.06356,41.2022],[-73.06347,41.20231],[-73.06343,41.20249],[-73.06327,41.20266],[-73.06337,41.20272],[-73.0632,41.20294],[-73.06308,41.20305],[-73.06314,41.20308],[-73.06288,41.20339],[-73.06265,41.2035],[-73.06252,41.20365],[-73.06262,41.20372],[-73.06208,41.20422],[-73.06212,41.20426],[-73.06173,41.20459],[-73.06167,41.20472],[-73.06148,41.20502],[-73.06182,41.20519],[-73.06169,41.20541],[-73.06136,41.20559]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.18159,41.16592],[-73.18149,41.16579],[-73.18105,41.16535],[-73.18045,41.16551],[-73.17949,41.16586],[-73.17902,41.16609],[-73.17868,41.16622],[-73.17816,41.16627],[-73.17784,41.16631],[-73.1777,41.16647],[-73.17829,41.1665],[-73.1794,41.16656],[-73.17964,41.16652],[-73.18074,41.16618],[-73.18159,41.16592]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.17074,41.16902],[-73.17044,41.1689],[-73.17033,41.16881],[-73.17014,41.16867],[-73.17009,41.16864],[-73.17004,41.16861],[-73.16993,41.16857],[-73.1698,41.16858],[-73.16976,41.16865],[-73.16966,41.16876],[-73.17004,41.16891],[-73.17012,41.16895],[-73.17065,41.16918],[-73.17074,41.16902]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.16761,41.16559],[-73.16762,41.16558],[-73.16745,41.16532],[-73.16691,41.16454],[-73.16674,41.16451],[-73.16665,41.16447],[-73.1666,41.16441],[-73.1664,41.16436],[-73.16633,41.16441],[-73.16627,41.16448],[-73.16626,41.16467],[-73.16632,41.16477],[-73.16638,41.16493],[-73.16672,41.16514],[-73.16698,41.16533],[-73.16735,41.16551],[-73.16761,41.16559]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.16776,41.1656],[-73.16766,41.16549],[-73.16753,41.16529],[-73.16695,41.16444],[-73.16695,41.16443],[-73.16697,41.16443],[-73.16698,41.16444],[-73.16709,41.16438],[-73.16729,41.16425],[-73.1673,41.16415],[-73.1673,41.16411],[-73.1673,41.16405],[-73.16726,41.16401],[-73.16726,41.16397],[-73.16727,41.16378],[-73.16728,41.16342],[-73.16737,41.16341],[-73.16757,41.16328],[-73.16774,41.16328],[-73.16809,41.16321],[-73.16829,41.1631],[-73.16837,41.16298],[-73.1684,41.16296],[-73.16853,41.16281],[-73.16857,41.16268],[-73.16858,41.16259],[-73.16855,41.1625],[-73.16844,41.16246],[-73.16825,41.16249],[-73.16796,41.16258],[-73.1676,41.16281],[-73.1675,41.16294],[-73.16741,41.16299],[-73.16732,41.16305],[-73.16721,41.16304],[-73.16743,41.1627],[-73.16763,41.16242],[-73.16792,41.16213],[-73.1682,41.16188],[-73.16831,41.1617],[-73.16848,41.16148],[-73.16877,41.16124],[-73.16889,41.16107],[-73.16893,41.16097],[-73.16919,41.16063],[-73.16942,41.16034],[-73.16961,41.16014],[-73.16961,41.15986],[-73.16959,41.15958],[-73.17006,41.15943],[-73.17046,41.15938],[-73.17071,41.15931],[-73.17138,41.15946],[-73.17181,41.15911],[-73.17208,41.15902],[-73.17296,41.15866],[-73.17432,41.15807],[-73.17522,41.15748],[-73.17479,41.15831],[-73.17477,41.15897],[-73.17556,41.15991],[-73.1759,41.16014],[-73.17608,41.16058],[-73.17568,41.1607],[-73.17467,41.16062],[-73.17356,41.16045],[-73.17266,41.16067],[-73.17205,41.16045],[-73.17033,41.16256],[-73.16988,41.16342],[-73.16958,41.16427],[-73.16936,41.16477],[-73.1696,41.16505],[-73.16958,41.16543],[-73.16899,41.16574],[-73.16822,41.16575],[-73.16776,41.1656]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.41845,41.07595],[-73.41851,41.07603],[-73.41855,41.07605],[-73.41856,41.07608],[-73.41853,41.07613],[-73.41853,41.07621],[-73.41858,41.07624],[-73.41862,41.07628],[-73.41856,41.07631],[-73.41856,41.07633],[-73.41854,41.07636],[-73.4185,41.07636],[-73.41848,41.07639],[-73.41843,41.0764],[-73.41839,41.07637],[-73.4183,41.07633],[-73.41828,41.07629],[-73.41825,41.07627],[-73.41823,41.07624],[-73.4182,41.07621],[-73.41816,41.07621],[-73.41815,41.07615],[-73.41814,41.07613],[-73.41813,41.07608],[-73.41811,41.07604],[-73.41815,41.07602],[-73.4181,41.07598],[-73.41845,41.07595]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.43517,41.48241],[-73.435,41.48238],[-73.4348,41.4815],[-73.43486,41.48147],[-73.43487,41.4814],[-73.43495,41.48136],[-73.43517,41.48241]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.435,41.4689],[-73.43481,41.46889],[-73.43482,41.46872],[-73.43484,41.46864],[-73.43504,41.46866],[-73.435,41.4689]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.44205,41.49691],[-73.44192,41.49692],[-73.44188,41.49646],[-73.44194,41.49645],[-73.44205,41.49691]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.42637,41.46896],[-73.42604,41.469],[-73.42567,41.46885],[-73.4257,41.46874],[-73.42576,41.46872],[-73.42622,41.46883],[-73.42631,41.46882],[-73.42635,41.46881],[-73.42637,41.46896]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.42447,41.46576],[-73.42441,41.46577],[-73.42439,41.46574],[-73.42429,41.46554],[-73.42428,41.46552],[-73.42423,41.46553],[-73.4241,41.46529],[-73.4242,41.46527],[-73.42421,41.46526],[-73.42421,41.46522],[-73.42422,41.4652],[-73.42423,41.46525],[-73.42433,41.46552],[-73.42437,41.46562],[-73.42441,41.46573],[-73.42447,41.46576]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.43809,41.47399],[-73.43801,41.47404],[-73.43786,41.47387],[-73.43793,41.47383],[-73.43809,41.47399]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.43495,41.48136],[-73.43506,41.48136],[-73.43507,41.48117],[-73.4351,41.48115],[-73.4351,41.48112],[-73.43513,41.4811],[-73.43516,41.48109],[-73.43519,41.48108],[-73.4352,41.48114],[-73.43517,41.4814],[-73.43503,41.48161],[-73.43506,41.48185],[-73.43495,41.48136]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.43517,41.48241],[-73.43517,41.48234],[-73.43495,41.48136],[-73.43517,41.48241]]]}},{"type":"Feature","properties":{"name":"North Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.46065,41.48346],[-73.46048,41.4835],[-73.46044,41.4835],[-73.46041,41.48348],[-73.46039,41.48346],[-73.46038,41.48345],[-73.46039,41.48343],[-73.46046,41.48339],[-73.46067,41.48333],[-73.46067,41.48335],[-73.46068,41.48336],[-73.46068,41.48337],[-73.46066,41.48338],[-73.46065,41.48346]]]}},{"type":"Feature","properties":{"name":"South Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.46154,41.476],[-73.46158,41.47594],[-73.46157,41.47592],[-73.46151,41.4759],[-73.46146,41.47586],[-73.46142,41.47586],[-73.46138,41.47581],[-73.46131,41.47582],[-73.46124,41.47589],[-73.46124,41.47601],[-73.46125,41.47609],[-73.46116,41.47624],[-73.46127,41.47624],[-73.46135,41.47623],[-73.46134,41.4762],[-73.46132,41.47618],[-73.46129,41.47616],[-73.46131,41.47609],[-73.46154,41.476]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.45198,41.42504],[-73.45197,41.42501],[-73.45193,41.42498],[-73.45188,41.42498],[-73.45127,41.42511],[-73.45095,41.42508],[-73.45079,41.42508],[-73.45065,41.42509],[-73.45055,41.42512],[-73.45046,41.42517],[-73.45032,41.4253],[-73.45019,41.42533],[-73.45008,41.42542],[-73.45003,41.42555],[-73.44998,41.42576],[-73.45043,41.42554],[-73.45063,41.42549],[-73.45075,41.42546],[-73.45088,41.42543],[-73.45121,41.42534],[-73.45141,41.42527],[-73.45152,41.42523],[-73.45177,41.42514],[-73.45198,41.42504]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.42753,41.46237],[-73.42748,41.46236],[-73.42743,41.46238],[-73.42739,41.4624],[-73.42737,41.46241],[-73.42735,41.46248],[-73.42736,41.46251],[-73.42737,41.46254],[-73.4274,41.46256],[-73.42743,41.46258],[-73.42745,41.46258],[-73.42753,41.46237]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.44299,41.47229],[-73.44296,41.47231],[-73.44295,41.47232],[-73.44296,41.47234],[-73.44298,41.47236],[-73.443,41.47238],[-73.44302,41.4724],[-73.44304,41.47242],[-73.44306,41.47242],[-73.44309,41.47241],[-73.4431,41.4724],[-73.44299,41.47229]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.44262,41.4719],[-73.44267,41.47192],[-73.44271,41.47197],[-73.44272,41.47198],[-73.44275,41.47205],[-73.44277,41.47207],[-73.44274,41.47208],[-73.44271,41.47207],[-73.4427,41.47205],[-73.4427,41.47203],[-73.44268,41.47201],[-73.44267,41.47199],[-73.44264,41.47197],[-73.44262,41.47196],[-73.4426,41.47194],[-73.44258,41.47193],[-73.44258,41.47192],[-73.4426,41.47191],[-73.44262,41.4719]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.45838,41.4656],[-73.45846,41.46558],[-73.45854,41.46553],[-73.45861,41.46545],[-73.45863,41.46542],[-73.45865,41.46535],[-73.45866,41.4653],[-73.45864,41.46525],[-73.45848,41.46527],[-73.45842,41.46527],[-73.45843,41.46529],[-73.45842,41.46539],[-73.45841,41.46546],[-73.45839,41.46552],[-73.45838,41.4656]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.46611,41.49089],[-73.46614,41.49086],[-73.46615,41.49083],[-73.46616,41.49078],[-73.46613,41.49072],[-73.4661,41.49069],[-73.4661,41.49066],[-73.46611,41.49061],[-73.46614,41.49058],[-73.46603,41.49041],[-73.46596,41.4904],[-73.46594,41.49039],[-73.46591,41.49036],[-73.46581,41.49037],[-73.46579,41.49038],[-73.46612,41.49085],[-73.46611,41.49089]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.18668,41.39066],[-73.18677,41.39067],[-73.18685,41.39069],[-73.1869,41.39071],[-73.18698,41.39083],[-73.18711,41.39104],[-73.18719,41.39102],[-73.18743,41.39124],[-73.18765,41.39145],[-73.18743,41.39148],[-73.18721,41.39153],[-73.18683,41.39083],[-73.18668,41.39066]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.1489,41.52965],[-73.14886,41.52961],[-73.14875,41.52964],[-73.14874,41.52969],[-73.14876,41.52973],[-73.1489,41.52965]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.42538,41.46882],[-73.42521,41.4688],[-73.42509,41.46878],[-73.42496,41.46869],[-73.42489,41.46859],[-73.42494,41.46853],[-73.42503,41.46851],[-73.42518,41.46866],[-73.42538,41.46882]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.20698,41.42452],[-73.20706,41.42459],[-73.20713,41.4247],[-73.20699,41.42479],[-73.20683,41.42484],[-73.20671,41.42487],[-73.20665,41.42478],[-73.20661,41.42472],[-73.20671,41.42469],[-73.2068,41.42466],[-73.20687,41.42462],[-73.20695,41.42457],[-73.20698,41.42452]]]}},{"type":"Feature","properties":{"name":"Zoar Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.17654,41.38152],[-73.1766,41.3815],[-73.17662,41.38141],[-73.17654,41.38139],[-73.17641,41.38136],[-73.1763,41.38136],[-73.17615,41.38137],[-73.17606,41.38138],[-73.17604,41.38148],[-73.1761,41.38148],[-73.1762,41.38147],[-73.17641,41.38148],[-73.17654,41.38152]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.56247,41.30975],[-73.56237,41.30971],[-73.5624,41.30967],[-73.56248,41.30965],[-73.56254,41.30962],[-73.56257,41.30962],[-73.56247,41.30975]]]}},{"type":"Feature","properties":{"name":"Woodway Beach Club"},"geometry":{"type":"Polygon","coordinates":[[[-73.51845,41.02924],[-73.51889,41.0285],[-73.51898,41.02824],[-73.51885,41.02822],[-73.51882,41.02792],[-73.51918,41.02778],[-73.51921,41.0273],[-73.51917,41.02709],[-73.51915,41.027],[-73.51916,41.02677],[-73.51906,41.02641],[-73.51893,41.02652],[-73.51883,41.02661],[-73.51862,41.02717],[-73.5185,41.02774],[-73.5183,41.02799],[-73.5181,41.02855],[-73.51802,41.02895],[-73.51776,41.02924],[-73.51806,41.02935],[-73.51845,41.02924]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.5733,41.35938],[-73.57308,41.35945],[-73.57294,41.3594],[-73.57281,41.35928],[-73.5726,41.35914],[-73.57264,41.35904],[-73.57298,41.35913],[-73.57305,41.35912],[-73.5731,41.35921],[-73.57315,41.35928],[-73.57325,41.35936],[-73.5733,41.35938]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.66364,41.46765],[-73.66351,41.4677],[-73.66304,41.46763],[-73.66223,41.4675],[-73.66199,41.46736],[-73.6618,41.46721],[-73.66151,41.46695],[-73.66157,41.46691],[-73.66162,41.467],[-73.66176,41.46713],[-73.66194,41.46724],[-73.66205,41.46732],[-73.66215,41.46741],[-73.6623,41.46749],[-73.66253,41.46752],[-73.66284,41.46754],[-73.66319,41.46759],[-73.6635,41.46764],[-73.66364,41.46765]]]}},{"type":"Feature","properties":{"name":"Bayley Beach"},"geometry":{"type":"Polygon","coordinates":[[[-73.44202,41.05801],[-73.44187,41.05798],[-73.44166,41.05793],[-73.4413,41.05784],[-73.44093,41.05775],[-73.44077,41.05772],[-73.44094,41.05722],[-73.44105,41.05688],[-73.44127,41.05703],[-73.4418,41.05725],[-73.44215,41.05734],[-73.44202,41.05801]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.46032,41.43104],[-73.46041,41.43095],[-73.4604,41.43087],[-73.4604,41.43078],[-73.46045,41.43072],[-73.46033,41.43064],[-73.46028,41.43061],[-73.46029,41.43063],[-73.4603,41.43067],[-73.46027,41.43074],[-73.46025,41.43075],[-73.46025,41.43094],[-73.46031,41.43106],[-73.46032,41.43104]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.45626,41.42502],[-73.45639,41.42498],[-73.45657,41.42498],[-73.45674,41.425],[-73.45686,41.42504],[-73.45671,41.42479],[-73.45664,41.42481],[-73.45656,41.42483],[-73.45641,41.42485],[-73.45625,41.42493],[-73.45622,41.42495],[-73.45623,41.42498],[-73.45625,41.42501],[-73.45626,41.42502]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.62794,40.98267],[-73.62812,40.98253],[-73.62825,40.98243],[-73.62856,40.9822],[-73.62904,40.98185],[-73.62954,40.98158],[-73.63,40.98145],[-73.63004,40.98139],[-73.63042,40.98108],[-73.63037,40.98088],[-73.63034,40.98077],[-73.63029,40.98056],[-73.63002,40.98059],[-73.62978,40.98058],[-73.62947,40.98049],[-73.62933,40.9806],[-73.62909,40.9806],[-73.62903,40.98064],[-73.62898,40.98089],[-73.62891,40.98095],[-73.62886,40.981],[-73.62876,40.98129],[-73.62872,40.98144],[-73.62855,40.98148],[-73.62831,40.98155],[-73.62827,40.98161],[-73.62812,40.98196],[-73.62801,40.9821],[-73.62778,40.98228],[-73.62751,40.98239],[-73.6273,40.98241],[-73.62691,40.98232],[-73.62676,40.98234],[-73.62651,40.98224],[-73.62631,40.98212],[-73.62614,40.98223],[-73.62601,40.98232],[-73.62613,40.98241],[-73.62626,40.98268],[-73.62625,40.98287],[-73.62611,40.9832],[-73.62628,40.98308],[-73.62649,40.98302],[-73.62716,40.98297],[-73.62738,40.983],[-73.62766,40.98309],[-73.6277,40.98293],[-73.6284,40.98308],[-73.62913,40.98329],[-73.62926,40.9835],[-73.62926,40.98377],[-73.6294,40.9838],[-73.62969,40.98357],[-73.62967,40.98336],[-73.62959,40.98298],[-73.62953,40.98256],[-73.62928,40.98272],[-73.62908,40.98279],[-73.62885,40.98282],[-73.6286,40.98279],[-73.62831,40.98274],[-73.62794,40.98267]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.3229,41.23222],[-73.3228,41.23223],[-73.32264,41.23224],[-73.32259,41.23204],[-73.32255,41.23199],[-73.32256,41.23189],[-73.32255,41.23178],[-73.32266,41.23171],[-73.32277,41.23177],[-73.32278,41.23192],[-73.32285,41.23193],[-73.3229,41.23219],[-73.3229,41.23222]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.54468,41.03353],[-73.54468,41.03342],[-73.54456,41.03328],[-73.54457,41.03316],[-73.54452,41.03303],[-73.54427,41.033],[-73.54419,41.03301],[-73.54428,41.03305],[-73.54424,41.03331],[-73.54416,41.03344],[-73.54407,41.03357],[-73.54395,41.03361],[-73.54394,41.03363],[-73.54408,41.03361],[-73.54427,41.03357],[-73.54447,41.03355],[-73.54457,41.03353],[-73.54468,41.03353]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.52251,41.03641],[-73.5227,41.03608],[-73.52284,41.03573],[-73.52285,41.03549],[-73.52292,41.03529],[-73.52288,41.03517],[-73.52272,41.03511],[-73.52301,41.03507],[-73.52304,41.03518],[-73.52304,41.03534],[-73.52301,41.03533],[-73.52296,41.03579],[-73.52301,41.03578],[-73.52301,41.0359],[-73.52294,41.03592],[-73.52285,41.03594],[-73.52277,41.03629],[-73.52273,41.03636],[-73.52268,41.03633],[-73.52263,41.03634],[-73.52262,41.0364],[-73.52251,41.03641]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.52257,41.03513],[-73.52268,41.0347],[-73.52269,41.03428],[-73.52269,41.03411],[-73.52256,41.03403],[-73.52249,41.03374],[-73.52237,41.03376],[-73.52236,41.03342],[-73.52227,41.03343],[-73.5221,41.03334],[-73.52213,41.03312],[-73.52199,41.03293],[-73.52189,41.03268],[-73.52167,41.03242],[-73.52187,41.03239],[-73.52213,41.03259],[-73.52227,41.03285],[-73.52234,41.03287],[-73.52244,41.03303],[-73.52253,41.03326],[-73.5226,41.03325],[-73.52265,41.03336],[-73.52281,41.03369],[-73.52296,41.03394],[-73.52306,41.03421],[-73.52315,41.03447],[-73.52311,41.03448],[-73.52316,41.03461],[-73.52306,41.03463],[-73.52308,41.03477],[-73.52322,41.03474],[-73.5233,41.03502],[-73.52301,41.03507],[-73.52257,41.03513]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.52058,41.0315],[-73.52058,41.03139],[-73.5207,41.03131],[-73.52074,41.03123],[-73.52068,41.03117],[-73.52069,41.03108],[-73.52078,41.03102],[-73.52096,41.03105],[-73.52111,41.03119],[-73.52107,41.03124],[-73.52128,41.03137],[-73.52131,41.03148],[-73.52118,41.03156],[-73.52107,41.03163],[-73.52089,41.03152],[-73.52074,41.03148],[-73.52061,41.0315],[-73.52058,41.0315]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.52107,41.03163],[-73.52165,41.03223],[-73.52164,41.03236],[-73.52155,41.03243],[-73.52187,41.03239],[-73.52146,41.03171],[-73.52123,41.03153],[-73.52107,41.03163]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.5181,41.02855],[-73.51758,41.02844],[-73.51739,41.02819],[-73.51774,41.02781],[-73.5183,41.02799],[-73.5181,41.02855]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.52994,41.01713],[-73.53015,41.01716],[-73.53015,41.01709],[-73.53,41.01696],[-73.52976,41.01685],[-73.52961,41.01685],[-73.52938,41.01694],[-73.5291,41.01765],[-73.52887,41.01799],[-73.52905,41.01803],[-73.52916,41.01786],[-73.52935,41.0174],[-73.52944,41.01707],[-73.52952,41.01696],[-73.52968,41.01691],[-73.52988,41.01695],[-73.53004,41.01706],[-73.52994,41.01713]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.51906,41.02641],[-73.51883,41.02661],[-73.51868,41.02644],[-73.51868,41.02591],[-73.51855,41.02532],[-73.51867,41.02487],[-73.51908,41.02391],[-73.51974,41.02314],[-73.52094,41.02233],[-73.52123,41.0221],[-73.52142,41.0222],[-73.52108,41.02264],[-73.52051,41.02299],[-73.51996,41.02343],[-73.51948,41.02384],[-73.51919,41.02433],[-73.51902,41.02496],[-73.51903,41.02519],[-73.51896,41.02552],[-73.51914,41.02631],[-73.51906,41.02641]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.52142,41.0222],[-73.52178,41.02157],[-73.52173,41.02141],[-73.52146,41.02136],[-73.52128,41.02185],[-73.52123,41.0221],[-73.52142,41.0222]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.52173,41.02141],[-73.52146,41.02136],[-73.52145,41.02123],[-73.522,41.02077],[-73.52193,41.02066],[-73.52211,41.02068],[-73.52223,41.02053],[-73.52203,41.02038],[-73.52252,41.01991],[-73.52291,41.0197],[-73.52313,41.01985],[-73.52341,41.01978],[-73.52353,41.01964],[-73.52368,41.01969],[-73.52446,41.02003],[-73.52482,41.02005],[-73.525,41.01994],[-73.52562,41.01987],[-73.52637,41.01965],[-73.52655,41.01944],[-73.52714,41.0194],[-73.5272,41.01971],[-73.52687,41.01973],[-73.52646,41.01979],[-73.5256,41.01999],[-73.5256,41.02018],[-73.52495,41.02027],[-73.5249,41.02019],[-73.52479,41.02021],[-73.52437,41.02019],[-73.52407,41.02016],[-73.52366,41.02002],[-73.52328,41.02005],[-73.52331,41.02014],[-73.52313,41.02016],[-73.52307,41.01998],[-73.52288,41.02001],[-73.52294,41.02016],[-73.52271,41.02036],[-73.5225,41.02063],[-73.52241,41.02059],[-73.52224,41.02078],[-73.52228,41.0208],[-73.52192,41.02126],[-73.52185,41.02123],[-73.52173,41.02141]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.5272,41.01971],[-73.52714,41.0194],[-73.5275,41.01914],[-73.52817,41.01861],[-73.52844,41.0185],[-73.52887,41.01799],[-73.52905,41.01803],[-73.52923,41.01804],[-73.52851,41.01872],[-73.52773,41.01937],[-73.52756,41.01948],[-73.52753,41.01961],[-73.5272,41.01971]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.51806,41.02935],[-73.51748,41.02947],[-73.51752,41.02959],[-73.51725,41.02965],[-73.51724,41.02972],[-73.5173,41.02977],[-73.51723,41.02986],[-73.51722,41.02994],[-73.51705,41.02998],[-73.51704,41.02993],[-73.51702,41.02989],[-73.51726,41.02944],[-73.51703,41.02917],[-73.51709,41.02909],[-73.5172,41.02911],[-73.51737,41.02925],[-73.51766,41.02928],[-73.51776,41.02924],[-73.51806,41.02935]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.51704,41.02993],[-73.51638,41.0301],[-73.51629,41.03006],[-73.51626,41.03013],[-73.51629,41.0302],[-73.51636,41.03023],[-73.51641,41.03017],[-73.5169,41.03005],[-73.51701,41.03002],[-73.51705,41.02998],[-73.51704,41.02993]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.51701,41.03002],[-73.5169,41.03005],[-73.51712,41.03016],[-73.5173,41.03042],[-73.51768,41.03052],[-73.51814,41.03084],[-73.51846,41.0313],[-73.5186,41.03136],[-73.51969,41.03154],[-73.52062,41.03164],[-73.52069,41.03162],[-73.52065,41.03155],[-73.52061,41.0315],[-73.52058,41.0315],[-73.52058,41.03158],[-73.51967,41.03148],[-73.51882,41.03132],[-73.51853,41.03128],[-73.51822,41.03083],[-73.51787,41.03059],[-73.51768,41.03043],[-73.51739,41.03022],[-73.51742,41.0302],[-73.51719,41.03004],[-73.51707,41.03004],[-73.51701,41.03002]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.6582,40.98944],[-73.65855,40.98941],[-73.6589,40.98919],[-73.65913,40.9889],[-73.65909,40.98841],[-73.6589,40.98807],[-73.65819,40.98754],[-73.65765,40.98669],[-73.65716,40.9861],[-73.65698,40.98558],[-73.65667,40.98529],[-73.65695,40.98649],[-73.65682,40.98709],[-73.65664,40.98743],[-73.65636,40.98755],[-73.65635,40.98797],[-73.65562,40.9887],[-73.65558,40.98882],[-73.65576,40.98883],[-73.65621,40.98845],[-73.65662,40.98793],[-73.65684,40.98753],[-73.65728,40.9871],[-73.65773,40.98752],[-73.65782,40.98768],[-73.65788,40.98769],[-73.65816,40.98786],[-73.65819,40.98795],[-73.65826,40.98797],[-73.65834,40.98792],[-73.65847,40.98797],[-73.65888,40.98815],[-73.65894,40.98831],[-73.65885,40.98897],[-73.6582,40.98944]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.65562,40.9887],[-73.65539,40.9887],[-73.65517,40.989],[-73.65505,40.98908],[-73.6549,40.98937],[-73.65479,40.98943],[-73.65467,40.98962],[-73.65449,40.9896],[-73.65416,40.9903],[-73.65415,40.99046],[-73.65397,40.99068],[-73.65392,40.99086],[-73.65377,40.99096],[-73.65364,40.9913],[-73.65335,40.99161],[-73.65332,40.99174],[-73.6534,40.99193],[-73.65354,40.99211],[-73.65351,40.99231],[-73.65356,40.99237],[-73.65372,40.99202],[-73.65342,40.9919],[-73.65338,40.99175],[-73.65343,40.99157],[-73.65365,40.99142],[-73.65392,40.991],[-73.65436,40.99046],[-73.65441,40.9902],[-73.65468,40.98981],[-73.65486,40.98979],[-73.65498,40.9897],[-73.65517,40.98941],[-73.65542,40.989],[-73.65547,40.98897],[-73.65559,40.98905],[-73.65561,40.98893],[-73.65558,40.98882],[-73.65562,40.9887]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.65351,40.99231],[-73.65331,40.99255],[-73.65345,40.99259],[-73.65353,40.99258],[-73.65365,40.99259],[-73.6537,40.9925],[-73.6536,40.99247],[-73.65356,40.99237],[-73.65351,40.99231]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.65331,40.99255],[-73.65315,40.99271],[-73.65303,40.99289],[-73.65281,40.99305],[-73.65261,40.9933],[-73.65245,40.99346],[-73.65229,40.99366],[-73.6518,40.9939],[-73.65169,40.99404],[-73.65172,40.99413],[-73.65184,40.99415],[-73.65186,40.99433],[-73.65147,40.99485],[-73.65126,40.99553],[-73.65128,40.99568],[-73.65144,40.99566],[-73.65141,40.99558],[-73.65145,40.99548],[-73.65141,40.99529],[-73.65152,40.9951],[-73.65176,40.99466],[-73.6518,40.99456],[-73.65204,40.99409],[-73.65193,40.99407],[-73.65181,40.99409],[-73.65178,40.99402],[-73.652,40.99387],[-73.65219,40.99388],[-73.65231,40.99383],[-73.65229,40.99373],[-73.65278,40.99317],[-73.65291,40.99301],[-73.65305,40.99299],[-73.65311,40.99291],[-73.65324,40.99289],[-73.65318,40.99281],[-73.65327,40.99267],[-73.65345,40.99259],[-73.65331,40.99255]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.65128,40.99568],[-73.65134,40.9958],[-73.65133,40.99588],[-73.65103,40.99594],[-73.65085,40.9962],[-73.65072,40.99634],[-73.65045,40.99644],[-73.6503,40.99643],[-73.65021,40.99647],[-73.64995,40.99686],[-73.65001,40.99702],[-73.64993,40.99713],[-73.64981,40.99715],[-73.64969,40.99715],[-73.64955,40.9972],[-73.64937,40.99737],[-73.64912,40.99748],[-73.64914,40.99752],[-73.64935,40.99753],[-73.64946,40.99764],[-73.64943,40.99785],[-73.64927,40.99799],[-73.64919,40.99795],[-73.64918,40.99798],[-73.64923,40.99801],[-73.64915,40.99817],[-73.64897,40.99832],[-73.64882,40.99837],[-73.64871,40.99855],[-73.64851,40.9987],[-73.64845,40.99877],[-73.64821,40.99887],[-73.64838,40.99895],[-73.64851,40.99881],[-73.64871,40.99868],[-73.6489,40.99845],[-73.64917,40.99829],[-73.6494,40.99807],[-73.64965,40.99771],[-73.64969,40.99758],[-73.64958,40.9975],[-73.64942,40.99747],[-73.64948,40.9974],[-73.64974,40.99741],[-73.65007,40.99728],[-73.65022,40.99721],[-73.65028,40.99705],[-73.65023,40.99697],[-73.65011,40.99694],[-73.65003,40.99684],[-73.65027,40.99647],[-73.65064,40.99649],[-73.65078,40.99644],[-73.65091,40.99616],[-73.65102,40.9962],[-73.65116,40.99616],[-73.6511,40.99606],[-73.65121,40.99594],[-73.65146,40.99594],[-73.65151,40.99599],[-73.65158,40.99594],[-73.65154,40.99587],[-73.6516,40.99582],[-73.65162,40.99573],[-73.65144,40.99566],[-73.65128,40.99568]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.64821,40.99887],[-73.64801,40.99899],[-73.64762,40.99912],[-73.64771,40.99925],[-73.64785,40.99922],[-73.6479,40.99927],[-73.64805,40.99924],[-73.64808,40.99915],[-73.64802,40.99909],[-73.64826,40.99897],[-73.64833,40.99893],[-73.64821,40.99887]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.64762,40.99912],[-73.64754,40.99908],[-73.64749,40.9991],[-73.64755,40.99916],[-73.6475,40.9992],[-73.64741,40.99918],[-73.64741,40.99921],[-73.6475,40.99927],[-73.64748,40.99941],[-73.64731,40.99963],[-73.64721,40.99979],[-73.6471,40.99986],[-73.64704,40.99987],[-73.64691,41.00004],[-73.64665,41.00015],[-73.64652,41.00017],[-73.6464,41.00033],[-73.64622,41.00042],[-73.64609,41.0005],[-73.64598,41.00053],[-73.64606,41.00054],[-73.64626,41.0005],[-73.64641,41.00039],[-73.64652,41.00022],[-73.64659,41.00019],[-73.64677,41.00027],[-73.64711,40.99991],[-73.64721,40.99999],[-73.64728,40.99997],[-73.64727,40.99984],[-73.64748,40.9995],[-73.6476,40.99933],[-73.64771,40.99925],[-73.64762,40.99912]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.6445,41.00135],[-73.64455,41.00116],[-73.64433,41.00101],[-73.64403,41.0009],[-73.64407,41.00115],[-73.644,41.0012],[-73.64393,41.00119],[-73.64387,41.00133],[-73.64393,41.00135],[-73.64393,41.00129],[-73.64408,41.00125],[-73.6445,41.00135]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.64426,41.0016],[-73.64453,41.00179],[-73.64457,41.00196],[-73.6443,41.00207],[-73.64489,41.002],[-73.64489,41.00188],[-73.64448,41.00169],[-73.64426,41.0016]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.6443,41.00207],[-73.64402,41.00228],[-73.64397,41.00238],[-73.64411,41.00272],[-73.6443,41.00276],[-73.64485,41.00275],[-73.64497,41.00267],[-73.64508,41.00253],[-73.64491,41.0025],[-73.64486,41.0027],[-73.64412,41.00259],[-73.64403,41.00241],[-73.6443,41.00207]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.64561,41.0025],[-73.6458,41.00252],[-73.64593,41.00248],[-73.64605,41.00252],[-73.6461,41.0026],[-73.64597,41.00272],[-73.64611,41.0027],[-73.64621,41.00278],[-73.64639,41.00274],[-73.6461,41.00237],[-73.64561,41.0025]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.64527,41.00407],[-73.64527,41.00399],[-73.64521,41.00394],[-73.64508,41.00392],[-73.6449,41.00399],[-73.64445,41.00459],[-73.64436,41.00472],[-73.64443,41.00472],[-73.64455,41.00472],[-73.64455,41.00475],[-73.64449,41.00475],[-73.64454,41.00479],[-73.64485,41.00478],[-73.64497,41.00482],[-73.64498,41.00477],[-73.64502,41.00461],[-73.64514,41.00438],[-73.6453,41.0042],[-73.64553,41.00406],[-73.6454,41.00406],[-73.64527,41.00407]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.64436,41.00472],[-73.64422,41.00465],[-73.64413,41.00469],[-73.64413,41.00476],[-73.64428,41.00489],[-73.64427,41.00497],[-73.64446,41.005],[-73.64464,41.00493],[-73.64454,41.00479],[-73.64449,41.00475],[-73.64442,41.00475],[-73.64436,41.00472]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.64464,41.00493],[-73.64446,41.005],[-73.64427,41.00497],[-73.6442,41.00518],[-73.64405,41.00529],[-73.64405,41.00534],[-73.6443,41.00539],[-73.64477,41.00551],[-73.64481,41.00538],[-73.6448,41.00526],[-73.64466,41.00496],[-73.64464,41.00493]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.56948,41.00116],[-73.56916,41.00127],[-73.56916,41.00155],[-73.56987,41.00213],[-73.57026,41.00272],[-73.57031,41.00295],[-73.57051,41.00302],[-73.57068,41.00308],[-73.571,41.00302],[-73.57089,41.00288],[-73.57072,41.0023],[-73.57068,41.00203],[-73.57077,41.00192],[-73.57098,41.00182],[-73.57154,41.00173],[-73.57194,41.00172],[-73.57282,41.00192],[-73.57316,41.00194],[-73.57357,41.00185],[-73.57413,41.00181],[-73.57445,41.00191],[-73.57473,41.00202],[-73.5748,41.00219],[-73.57502,41.00227],[-73.57542,41.0022],[-73.57629,41.00187],[-73.57716,41.00189],[-73.57772,41.00175],[-73.57804,41.00176],[-73.57824,41.0018],[-73.57916,41.00172],[-73.57986,41.00157],[-73.58024,41.00136],[-73.58076,41.00125],[-73.58163,41.00125],[-73.58237,41.00119],[-73.58268,41.00108],[-73.58317,41.00101],[-73.58373,41.00104],[-73.58381,41.00077],[-73.58364,41.00049],[-73.58283,41.00032],[-73.58236,41.00055],[-73.5822,41.00079],[-73.5815,41.00088],[-73.58077,41.00064],[-73.58054,41.00047],[-73.58015,41.00051],[-73.57943,41.00134],[-73.57781,41.00149],[-73.57768,41.00166],[-73.57732,41.0017],[-73.57711,41.00152],[-73.57614,41.00144],[-73.57525,41.00187],[-73.57494,41.00181],[-73.57467,41.00148],[-73.57328,41.00124],[-73.57256,41.00137],[-73.57195,41.0011],[-73.57147,41.00115],[-73.57054,41.00156],[-73.57014,41.00156],[-73.56948,41.00116]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.571,41.00302],[-73.57068,41.00308],[-73.57051,41.00302],[-73.57047,41.00319],[-73.57048,41.00502],[-73.57008,41.00668],[-73.56962,41.00765],[-73.56875,41.00887],[-73.56825,41.00967],[-73.56888,41.00969],[-73.56941,41.00971],[-73.56942,41.00974],[-73.56922,41.00989],[-73.56906,41.01021],[-73.56913,41.0104],[-73.56941,41.01004],[-73.56956,41.01004],[-73.56967,41.00995],[-73.56963,41.0099],[-73.57011,41.00903],[-73.57019,41.00891],[-73.57027,41.00866],[-73.5703,41.00844],[-73.57033,41.00842],[-73.57037,41.00841],[-73.57039,41.0082],[-73.57042,41.00796],[-73.57071,41.00796],[-73.5707,41.00788],[-73.57114,41.00629],[-73.57134,41.00574],[-73.57152,41.00574],[-73.57156,41.00561],[-73.57162,41.00509],[-73.5715,41.00507],[-73.57151,41.00496],[-73.57154,41.0049],[-73.57159,41.00417],[-73.57155,41.00388],[-73.57143,41.0037],[-73.57129,41.00368],[-73.571,41.00302]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.56676,41.01294],[-73.56674,41.01282],[-73.56729,41.01255],[-73.5678,41.01206],[-73.56773,41.01243],[-73.56803,41.01249],[-73.56808,41.01259],[-73.56832,41.01269],[-73.56812,41.01294],[-73.56798,41.01303],[-73.56773,41.0131],[-73.56751,41.01314],[-73.56676,41.01294]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.56825,41.00967],[-73.56796,41.00989],[-73.56793,41.01115],[-73.56777,41.01121],[-73.56795,41.01137],[-73.56788,41.01172],[-73.56804,41.01183],[-73.5682,41.01145],[-73.56827,41.01135],[-73.56821,41.01116],[-73.56825,41.01031],[-73.56855,41.00986],[-73.56888,41.00969],[-73.56825,41.00967]]]}},{"type":"Feature","properties":{"name":"Old Mill Beach"},"geometry":{"type":"MultiPolygon","coordinates":[[[[-73.34466,41.11364],[-73.34484,41.11364],[-73.34517,41.11357],[-73.34571,41.11325],[-73.34585,41.11315],[-73.34608,41.11297],[-73.34624,41.11283],[-73.34629,41.11276],[-73.34641,41.11255],[-73.34638,41.11274],[-73.34647,41.11275],[-73.34641,41.11287],[-73.34632,41.11299],[-73.34625,41.11308],[-73.34617,41.11316],[-73.34609,41.11323],[-73.34598,41.11331],[-73.34579,41.11343],[-73.34558,41.11355],[-73.34541,41.11366],[-73.34547,41.11372],[-73.34537,41.11378],[-73.34536,41.11385],[-73.34535,41.11393],[-73.34528,41.11393],[-73.34494,41.11399],[-73.34477,41.11403],[-73.34462,41.11408],[-73.34446,41.11417],[-73.3445,41.11407],[-73.34458,41.11393],[-73.3446,41.11382],[-73.34466,41.11364]]],[[[-73.34642,41.11228],[-73.34642,41.11223],[-73.34644,41.11223],[-73.34642,41.11202],[-73.34641,41.11196],[-73.34637,41.11185],[-73.34634,41.11176],[-73.34639,41.11175],[-73.34635,41.11167],[-73.34628,41.11169],[-73.34626,41.11164],[-73.34622,41.1116],[-73.34617,41.11156],[-73.34619,41.11174],[-73.34622,41.11188],[-73.34632,41.11201],[-73.34638,41.11212],[-73.34642,41.11228]]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.48232,41.04474],[-73.48234,41.04479],[-73.48236,41.04482],[-73.48238,41.04485],[-73.4824,41.04486],[-73.48243,41.04487],[-73.48247,41.04488],[-73.48255,41.0449],[-73.48337,41.04508],[-73.48335,41.04516],[-73.48356,41.04518],[-73.48347,41.04507],[-73.48367,41.04475],[-73.48357,41.04475],[-73.48347,41.04479],[-73.48294,41.04465],[-73.48264,41.04447],[-73.48258,41.04439],[-73.48249,41.04447],[-73.48253,41.0446],[-73.48248,41.04461],[-73.4825,41.04472],[-73.48232,41.04474]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.48365,41.04699],[-73.4839,41.04686],[-73.48398,41.04695],[-73.4841,41.04688],[-73.48404,41.04682],[-73.48394,41.04675],[-73.4839,41.04672],[-73.48387,41.04668],[-73.48388,41.04666],[-73.48389,41.04664],[-73.48391,41.04662],[-73.48392,41.04661],[-73.48391,41.04658],[-73.48389,41.04658],[-73.48387,41.04658],[-73.48383,41.0466],[-73.48363,41.04645],[-73.48356,41.04638],[-73.4835,41.04631],[-73.48345,41.04625],[-73.48338,41.04614],[-73.48336,41.04607],[-73.48335,41.04597],[-73.48334,41.04588],[-73.48336,41.04582],[-73.48339,41.04576],[-73.48346,41.04561],[-73.48355,41.0455],[-73.48362,41.04545],[-73.48369,41.04538],[-73.48377,41.04532],[-73.48372,41.04525],[-73.48365,41.04527],[-73.48362,41.0453],[-73.48333,41.04528],[-73.48305,41.046],[-73.48304,41.04603],[-73.48304,41.04605],[-73.48304,41.04608],[-73.48305,41.04611],[-73.48308,41.0462],[-73.4831,41.04625],[-73.48312,41.04631],[-73.48315,41.04635],[-73.48328,41.04656],[-73.4834,41.04651],[-73.48346,41.04656],[-73.48329,41.04667],[-73.48342,41.04675],[-73.48349,41.0468],[-73.48357,41.04687],[-73.48361,41.04693],[-73.48365,41.04699]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.35938,41.08247],[-73.35967,41.08225],[-73.35964,41.08219],[-73.35911,41.0822],[-73.35874,41.08216],[-73.35833,41.08221],[-73.35782,41.08251],[-73.35741,41.0827],[-73.35717,41.08284],[-73.35669,41.08294],[-73.35633,41.08307],[-73.3559,41.08334],[-73.35561,41.08361],[-73.35544,41.08381],[-73.35535,41.08403],[-73.35529,41.08409],[-73.35534,41.0842],[-73.35547,41.08423],[-73.35546,41.08427],[-73.35551,41.08436],[-73.35551,41.08448],[-73.35545,41.08456],[-73.35527,41.08464],[-73.35527,41.08467],[-73.35518,41.08469],[-73.3553,41.08476],[-73.35532,41.08482],[-73.35508,41.08497],[-73.35496,41.08533],[-73.35478,41.08576],[-73.35488,41.08586],[-73.35485,41.08601],[-73.35488,41.08617],[-73.35489,41.08658],[-73.35488,41.08684],[-73.35493,41.08694],[-73.35504,41.08703],[-73.35507,41.08692],[-73.35521,41.08695],[-73.35528,41.087],[-73.35532,41.08702],[-73.35546,41.08704],[-73.35551,41.08704],[-73.35561,41.08704],[-73.35569,41.08702],[-73.35588,41.08698],[-73.35596,41.08697],[-73.35623,41.08685],[-73.35635,41.0868],[-73.35672,41.0867],[-73.35684,41.08668],[-73.35687,41.08667],[-73.35692,41.08666],[-73.35705,41.08662],[-73.35712,41.08665],[-73.35727,41.0866],[-73.35744,41.0866],[-73.35759,41.08667],[-73.35781,41.0866],[-73.35814,41.08637],[-73.35843,41.08609],[-73.35854,41.08602],[-73.35856,41.086],[-73.35861,41.08597],[-73.35868,41.08591],[-73.35893,41.08578],[-73.35908,41.08566],[-73.35944,41.08542],[-73.3595,41.08533],[-73.35964,41.08524],[-73.36007,41.08522],[-73.36019,41.08523],[-73.36016,41.08527],[-73.35993,41.08534],[-73.35952,41.08558],[-73.35937,41.08569],[-73.35919,41.0859],[-73.35903,41.08617],[-73.35886,41.08634],[-73.35851,41.08658],[-73.35824,41.08672],[-73.35808,41.0868],[-73.35789,41.08686],[-73.35751,41.08691],[-73.35714,41.0869],[-73.35677,41.08697],[-73.35628,41.08705],[-73.3558,41.08723],[-73.35558,41.08727],[-73.35516,41.08727],[-73.35477,41.08717],[-73.35469,41.08704],[-73.35464,41.0868],[-73.35464,41.08623],[-73.35455,41.08567],[-73.35463,41.08543],[-73.35492,41.08482],[-73.35505,41.08445],[-73.35509,41.08405],[-73.35522,41.08367],[-73.35537,41.08348],[-73.35576,41.08322],[-73.35591,41.08314],[-73.35621,41.08295],[-73.35661,41.0828],[-73.35713,41.08269],[-73.35757,41.08247],[-73.3579,41.08221],[-73.35812,41.08212],[-73.35838,41.08206],[-73.35874,41.08205],[-73.35903,41.08205],[-73.35929,41.08203],[-73.35995,41.08198],[-73.36007,41.08195],[-73.36024,41.08197],[-73.36035,41.08202],[-73.36066,41.08228],[-73.36077,41.08237],[-73.36109,41.08263],[-73.36162,41.08297],[-73.36176,41.08322],[-73.36172,41.08349],[-73.36161,41.08369],[-73.36146,41.08389],[-73.36138,41.08385],[-73.36123,41.08372],[-73.36112,41.08351],[-73.36107,41.08331],[-73.36104,41.08303],[-73.36097,41.08291],[-73.36079,41.08273],[-73.36063,41.08262],[-73.36046,41.08247],[-73.36032,41.08237],[-73.36016,41.08232],[-73.35994,41.08233],[-73.3597,41.08238],[-73.35938,41.08247]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-73.1709,41.16912],[-73.17087,41.16916],[-73.17079,41.16927],[-73.17113,41.1694],[-73.17173,41.16963],[-73.17185,41.16949],[-73.1718,41.16948],[-73.17176,41.16941],[-73.17169,41.16933],[-73.17159,41.16931],[-73.17139,41.16926],[-73.17115,41.1692],[-73.17103,41.16917],[-73.1709,41.16912]]]}}]};
+
+function renderBeaches() {
+  const layer = new google.maps.Data({ map });
+  layer.addGeoJson(BEACHES_GEOJSON);
+  layer.setStyle({
+    fillColor: BEACH_FILL, fillOpacity: 0.9,
+    strokeColor: "#cdb784", strokeWeight: 0.6, strokeOpacity: 0.85,
+    clickable: false, zIndex: 1,   // under markers; above the water/land base
+  });
+}
+
+/* ===================================================================== *
+ *  7-DAY FORECAST — pluggable provider registry
+ *
+ *  Every wind vector / station popup gets a collapsible "7-day forecast"
+ *  control. The control reads from whichever provider is selected; when more
+ *  than one provider is registered a dropdown to pick the source appears
+ *  automatically.
+ *
+ *  ── Adding a new forecast API (the whole job) ───────────────────────────
+ *  1. Write an async fetcher that takes a station {lat, lng, id, name, ...}
+ *     and returns the NORMALIZED shape below. Convert that API's units/fields
+ *     to ours inside the fetcher — nothing else in the app needs to know.
+ *
+ *        async function fetchAcmeForecast(st) {
+ *          const r = await fetch("https://api.acme.example/...");
+ *          if (!r.ok) throw new Error("acme " + r.status);
+ *          const j = await r.json();
+ *          return {
+ *            provider: "acme",
+ *            providerLabel: "ACME Weather",
+ *            days: [ { date: "2026-07-01",      // ISO yyyy-mm-dd
+ *                      speed_max_kn: 14,        // daily max sustained wind, knots
+ *                      gust_max_kn: 22,         // daily max gust, knots (or null)
+ *                      dir_deg: 230 } , ... ]   // dominant wind dir, degrees (or null)
+ *          };
+ *        }
+ *
+ *  2. Append one entry to FORECAST_PROVIDERS. That's it — the popup picks it
+ *     up, and the source dropdown shows the moment there are two+ providers.
+ *
+ *        { id: "acme", label: "ACME Weather", fetch: fetchAcmeForecast }
+ * ===================================================================== */
+const FORECAST_PROVIDERS = [
+  { id: "open-meteo", label: "Open-Meteo", fetch: fetchOpenMeteoForecast },
+  // Add more providers here — see the block comment above for the contract.
+];
+const FORECAST_DEFAULT = "open-meteo";
+function getForecastProvider(id) {
+  return FORECAST_PROVIDERS.find(p => p.id === id) || FORECAST_PROVIDERS[0];
+}
+
+/* Open-Meteo daily wind, next 7 days (no key, CORS-friendly). */
+async function fetchOpenMeteoForecast(st) {
+  const u = "https://api.open-meteo.com/v1/forecast?latitude=" + st.lat.toFixed(4) +
+            "&longitude=" + st.lng.toFixed(4) +
+            "&daily=wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant" +
+            "&wind_speed_unit=kn&forecast_days=7&timezone=auto";
+  const r = await fetch(u);
+  if (!r.ok) throw new Error("open-meteo " + r.status);
+  const d = (await r.json()).daily || {};
+  const t = d.time || [], sp = d.wind_speed_10m_max || [],
+        gu = d.wind_gusts_10m_max || [], dr = d.wind_direction_10m_dominant || [];
+  const days = t.map((date, i) => ({
+    date, speed_max_kn: sp[i], gust_max_kn: gu[i],
+    dir_deg: (dr[i] == null ? null : dr[i]),
+  }));
+  return { provider: "open-meteo", providerLabel: "Open-Meteo", days };
+}
+
+/* Collapsible control injected into the popup (any marker with coordinates). */
+function forecastHtml(st) {
+  if (st.lat == null || st.lng == null || !FORECAST_PROVIDERS.length) return "";
+  const sel = FORECAST_PROVIDERS.length > 1
+    ? `<select id="iw-fc-prov" title="Forecast source">` +
+        FORECAST_PROVIDERS.map(p =>
+          `<option value="${p.id}"${p.id === FORECAST_DEFAULT ? " selected" : ""}>${p.label}</option>`
+        ).join("") + `</select>`
+    : "";
+  return `<div class="fc" id="iw-fc">` +
+         `<div class="fc-bar"><button type="button" id="iw-fc-btn">7-day forecast ▾</button>${sel}</div>` +
+         `<div class="fc-body" id="iw-fc-body" style="display:none"></div>` +
+         `</div>`;
+}
+
+/* Wire the button + provider dropdown once Google has rendered the popup DOM. */
+function setupForecastUI(st) {
+  if (st.lat == null || st.lng == null || !FORECAST_PROVIDERS.length) return;
+  google.maps.event.addListenerOnce(infoWindow, "domready", () => {
+    const btn  = document.getElementById("iw-fc-btn");
+    const body = document.getElementById("iw-fc-body");
+    const prov = document.getElementById("iw-fc-prov");
+    if (!btn || !body) return;
+    let loaded = false;
+
+    const render = async () => {
+      body.style.display = "";
+      body.innerHTML = `<div class="fc-note">Loading…</div>`;
+      const provider = getForecastProvider(prov ? prov.value : FORECAST_DEFAULT);
+      try {
+        body.innerHTML = forecastTable(await provider.fetch(st));
+      } catch (e) {
+        body.innerHTML = `<div class="fc-note">Forecast unavailable</div>`;
+      }
+      loaded = true;
+    };
+
+    btn.addEventListener("click", () => {
+      const open = body.style.display !== "none";
+      if (open) { body.style.display = "none"; btn.textContent = "7-day forecast ▾"; }
+      else { btn.textContent = "7-day forecast ▴"; loaded ? (body.style.display = "") : render(); }
+    });
+    if (prov) prov.addEventListener("change", () => { if (loaded) render(); });
+  });
+}
+
+/* Render normalized daily forecast as compact rows, colored by the knots ramp. */
+function forecastTable(fc) {
+  if (!fc || !fc.days || !fc.days.length) return `<div class="fc-note">No forecast</div>`;
+  const rows = fc.days.map(d => {
+    const col = colorForKnots(d.speed_max_kn);
+    const day = isNaN(Date.parse(d.date))
+      ? d.date
+      : new Date(d.date + "T12:00:00").toLocaleDateString(undefined, { weekday: "short" });
+    const spd = (d.speed_max_kn == null || isNaN(d.speed_max_kn)) ? "–" : Math.round(d.speed_max_kn) + " kn";
+    const gst = (d.gust_max_kn == null || isNaN(d.gust_max_kn)) ? "" : "g" + Math.round(d.gust_max_kn);
+    const dir = (d.dir_deg == null || isNaN(d.dir_deg)) ? "" : Math.round(d.dir_deg) + "° " + compass(d.dir_deg);
+    return `<div class="fc-row"><span class="fc-day">${day}</span>` +
+           `<span class="fc-spd" style="color:${col}">${spd}</span>` +
+           `<span class="fc-g">${gst}</span><span class="fc-dir">${dir}</span></div>`;
+  }).join("");
+  return `<div class="fc-h">Max wind · ${fc.providerLabel || ""}</div>${rows}`;
+}
+
+window.initMap = initMap;
+boot();
+</script>
+</body>
+</html>

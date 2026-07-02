@@ -1,0 +1,14 @@
+# secrets (local only)
+config.local.js
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# server data
+server/history.db
+
+# os / editor
+.DS_Store
