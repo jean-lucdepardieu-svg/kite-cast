@@ -2,7 +2,7 @@
 
 A single self-contained page, [`windmap.html`](windmap.html), that plots **real
 wind-reading stations across Fairfield County, CT** at their **exact** coordinates on a
-styled Google Map and shows live wind.
+styled Google Map. Live wind is shown and a kite + board size recommendation is made based on wind speed/rider weight.
 
 ## What's on the map
 
